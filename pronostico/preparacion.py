@@ -56,3 +56,11 @@ def preparar(mediciones, signo):
 def historial_suficiente(calidad):
     """Regla R0: se necesitan al menos 14 días con dato."""
     return calidad["dias_con_dato"] >= config.MIN_DIAS_CON_DATO
+
+
+def recortar(serie, dias=None):
+    """Últimos `dias` días de la serie (config.VENTANA_ENTRENAMIENTO_DIAS): lo que ven los modelos."""
+    dias = dias or config.VENTANA_ENTRENAMIENTO_DIAS
+    if serie.empty:
+        return serie
+    return serie.loc[serie.index[-1] - pd.Timedelta(days=dias - 1):]

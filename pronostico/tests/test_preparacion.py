@@ -79,3 +79,12 @@ def test_elena_no_tiene_historial_suficiente():
     _, calidad = preparar(cargar_mediciones(6), "presion_sistolica")
     assert calidad["dias_con_dato"] < 14
     assert not historial_suficiente(calidad)
+
+
+def test_los_modelos_ven_solo_los_ultimos_180_dias():
+    from preparacion import recortar
+    serie = pd.Series(range(365), index=pd.date_range("2025-11-20", periods=365, freq="D"), dtype=float)
+    recortada = recortar(serie)
+    assert len(recortada) == 180
+    assert recortada.index[-1] == serie.index[-1]
+    assert recortar(serie.iloc[:30]).equals(serie.iloc[:30])   # series cortas no cambian

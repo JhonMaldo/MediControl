@@ -36,6 +36,9 @@ HORIZONTE_DEFECTO = 7
 HORIZONTE_MAXIMO = 30
 NIVEL_CONFIANZA = 0.90      # banda del 90 %
 MIN_DIAS_CON_DATO = 14      # con menos no se pronostica (regla R0)
+# Los modelos se entrenan con los últimos 180 días: para proyectar una o dos semanas,
+# lo de hace un año aporta poco y con 365 días ARIMA pasaba de 2 s por signo.
+VENTANA_ENTRENAMIENTO_DIAS = 180
 
 MODELOS = ["base", "arima", "prophet"]
 MODELO_POR_DEFECTO = "arima"  # si no existe resultados/modelo_elegido.json

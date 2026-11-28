@@ -19,7 +19,7 @@ import coherencia as coh
 import config
 import datos
 from modelos import ErrorModelo, crear_modelo
-from preparacion import preparar
+from preparacion import preparar, recortar
 
 
 class PacienteNoEncontrado(Exception):
@@ -195,26 +195,35 @@ _cache = {}
 _CACHE_MAXIMO = 300
 
 
+def _huella(mediciones):
+    """La misma huella que datos.huella(), calculada sobre mediciones ya cargadas."""
+    if mediciones.empty:
+        return 0, None, 0
+    return len(mediciones), pd.Timestamp(mediciones["medido_en"].max()), int(mediciones["es_atipica"].sum())
+
+
 def pronosticar_signo(paciente_id, signo, horizonte=config.HORIZONTE_DEFECTO, modelo=None, cargados=None):
     """Pronóstico de un signo. segundos_calculo mide ESTA respuesta (incluida la lectura
     de MariaDB) y desde_cache dice si salió de la caché, para que la latencia no engañe."""
     inicio = time.perf_counter()
     validar(signo, horizonte, modelo)
-    mediciones, nombre = _mediciones(paciente_id) if cargados is None else cargados
     modelo = modelo or modelos_elegidos()[signo]
 
-    # Caché: paciente, signo, horizonte, modelo, última fecha medida y número de
-    # mediciones (más las marcadas como atípicas, por si se marca una ya existente).
-    # Una medición nueva cambia el número de mediciones y obliga a recalcular.
-    clave = (int(paciente_id), signo, horizonte, modelo, mediciones["medido_en"].max(),
-             len(mediciones), int(mediciones["es_atipica"].sum()))
+    # Caché: paciente, signo, horizonte, modelo, número de mediciones, última fecha
+    # medida y número de atípicas (por si n8n marca una ya existente). Una medición
+    # nueva cambia el número de mediciones y obliga a recalcular. La huella sale de
+    # una consulta ligera: solo si no hay caché se lee el historial completo.
+    huella = datos.huella(paciente_id) if cargados is None else _huella(cargados[0])
+    clave = (int(paciente_id), signo, horizonte, modelo, *huella)
     if clave in _cache:
         respuesta = copy.deepcopy(_cache[clave])
         respuesta.update(desde_cache=True, segundos_calculo=round(time.perf_counter() - inicio, 3))
         return respuesta
+    mediciones, nombre = _mediciones(paciente_id) if cargados is None else cargados
 
     serie, calidad = preparar(mediciones, signo)
-    tabla, usado, descripcion, advertencias = calcular(serie, calidad, signo, horizonte, modelo)
+    # El historial completo se devuelve para la gráfica; los modelos ven los últimos 180 días
+    tabla, usado, descripcion, advertencias = calcular(recortar(serie), calidad, signo, horizonte, modelo)
     info = config.SIGNOS[signo]
     respuesta = {
         "paciente_id": int(paciente_id),

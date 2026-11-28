@@ -23,7 +23,7 @@ import coherencia as coh
 import config
 from datos import cargar_mediciones, origen_datos
 from modelos import crear_modelo
-from preparacion import preparar
+from preparacion import preparar, recortar
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -49,7 +49,8 @@ def evaluar(datos: pd.DataFrame | None = None, modelos: list[str] = config.MODEL
                 if (entrenamiento.notna().sum() < config.MIN_DIAS_CON_DATO
                         or prueba.notna().sum() == 0):
                     continue
-                entrenamiento = entrenamiento.loc[:entrenamiento.last_valid_index()]
+                # Misma ventana que el servicio: los modelos ven los últimos 180 días
+                entrenamiento = recortar(entrenamiento.loc[:entrenamiento.last_valid_index()])
                 for nombre in modelos:
                     inicio = time.perf_counter()
                     fallo = False

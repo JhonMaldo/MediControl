@@ -117,3 +117,14 @@ def test_sin_base_configurada_responde_503(monkeypatch):
 def test_lista_de_pacientes_por_medico(cliente):
     assert len(cliente.get("/api/pronostico/pacientes?medico=rivera").json()) == 6
     assert cliente.get("/api/pronostico/pacientes?medico=ortega").json() == []
+
+
+def test_la_huella_ligera_coincide_con_la_de_las_mediciones_cargadas():
+    """La consulta ligera de la caché y el cálculo sobre el historial dan la misma llave,
+    así la ruta de un signo reutiliza lo que calculó la ruta de todo el paciente."""
+    import servicio
+    for paciente_id in (1, 4, 6):
+        assert datos.huella(paciente_id) == servicio._huella(datos.cargar_mediciones(paciente_id))
+    assert datos.huella(99) == (0, None, 0)
+    servicio.pronosticar_paciente(4, 3)
+    assert servicio.pronosticar_signo(4, "temperatura", 3)["desde_cache"] is True
