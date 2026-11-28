@@ -1,0 +1,4 @@
+# Valores reales de la red: no se suben a Git
+inventario.env
+*.env
+!*.env.example
