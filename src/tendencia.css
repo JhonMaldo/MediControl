@@ -17,3 +17,7 @@
 .tendencia-sin_pronostico { background: #eef3f7; border-color: #d3e0ea; color: #3a5670; }
 .tendencia-sin { margin-top: 12px; }
 .tendencia-nota { margin-top: 12px; font-size: .82rem; }
+.tendencia-guardado { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; border: 1px solid; font-size: .9rem; display: grid; gap: 8px; }
+.tendencia-guardado p { color: inherit; }
+.tendencia-ok { background: #eaf6ee; border-color: #bfe2c9; color: #1f5f34; }
+.tendencia-latencia { white-space: nowrap; }

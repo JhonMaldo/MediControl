@@ -1,13 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { HORIZONTES, LIENZO, SIGNOS, calcularGrafica, formatear, obtenerPacientes, obtenerPronostico } from './pronostico.js';
+import {
+  HORIZONTES, LIENZO, SIGNOS, calcularGrafica, eventosPronostico, formatear, hayPendientes, obtenerPacientes,
+  obtenerPronostico, reintentarPendientes, textoLatencia,
+} from './pronostico.js';
 import './tendencia.css';
 
 // Panel "Tendencia de signos vitales".
-// Este panel usa el historial de MariaDB (datos de demostración del servicio de
-// pronóstico) y NO las mediciones del recorrido guardadas en el navegador.
+// Lee el historial de la MariaDB del proyecto. Cada medición que se guarda en
+// VitalWatch o en la valoración de enfermería llega a MariaDB y el panel se
+// actualiza solo (eventos de pronostico.js).
 // perfil="paciente": fijo en Andrea López (id 1), sin selector, porque cada paciente
-// solo ve lo suyo. perfil="medico": selector con la lista de pacientes de la API.
+// solo ve lo suyo. perfil="medico": selector con los pacientes de la Dra. Rivera.
 const PACIENTE_DEMO = 1;
+const MEDICO_DEMO = 'rivera';
 
 function GraficaTendencia({ datos }) {
   const g = calcularGrafica(datos);
@@ -60,11 +65,36 @@ export default function TendenciaSignos({ perfil = 'paciente' }) {
   const [signo, setSigno] = useState('frecuencia_cardiaca');
   const [horizonte, setHorizonte] = useState(7);
   const [pacienteId, setPacienteId] = useState(PACIENTE_DEMO);
-  const [pacientes] = usePeticion(signal => esMedico ? obtenerPacientes(signal) : Promise.resolve([]), [esMedico]);
+  const [pacientes] = usePeticion(signal => esMedico ? obtenerPacientes(signal, MEDICO_DEMO) : Promise.resolve([]), [esMedico]);
   const [actual, reintentar] = usePeticion(
     signal => obtenerPronostico({ pacienteId, signo, horizonte, signal }), [pacienteId, signo, horizonte]);
   const datos = actual?.datos;
   const sinProyeccion = datos && datos.pronostico.length === 0;
+  const [guardado, setGuardado] = useState(() => hayPendientes() ? { tipo: 'pendiente' } : null);
+  const [reintentando, setReintentando] = useState(false);
+
+  // Salida: cuando se guarda una medición, se vuelve a pedir el pronóstico
+  useEffect(() => {
+    const alGuardar = evento => {
+      setGuardado(evento.detail.pendientes ? { tipo: 'pendiente' } : { tipo: 'guardada' });
+      if (evento.detail.paciente_id === pacienteId) reintentar();
+    };
+    const alRechazar = evento => setGuardado({ tipo: 'rechazada', mensaje: evento.detail.mensaje });
+    const alQuedarPendiente = () => setGuardado({ tipo: 'pendiente' });
+    eventosPronostico.addEventListener('guardada', alGuardar);
+    eventosPronostico.addEventListener('rechazada', alRechazar);
+    eventosPronostico.addEventListener('pendiente', alQuedarPendiente);
+    return () => {
+      eventosPronostico.removeEventListener('guardada', alGuardar);
+      eventosPronostico.removeEventListener('rechazada', alRechazar);
+      eventosPronostico.removeEventListener('pendiente', alQuedarPendiente);
+    };
+  }, [pacienteId]);
+  const volverAEnviar = async () => {
+    setReintentando(true);
+    await reintentarPendientes();
+    setReintentando(false);
+  };
 
   return <section className="panel tendencia">
     <header className="panel-header">
@@ -83,6 +113,12 @@ export default function TendenciaSignos({ perfil = 'paciente' }) {
       </div>
     </header>
 
+    {guardado?.tipo === 'guardada' && <p className="tendencia-guardado tendencia-ok" role="status">Medición guardada. La tendencia se actualizó con el nuevo registro.</p>}
+    {guardado?.tipo === 'rechazada' && <p className="tendencia-guardado tendencia-rechazo" role="alert">No se guardó la medición en el historial: {guardado.mensaje}</p>}
+    {guardado?.tipo === 'pendiente' && <div className="tendencia-guardado tendencia-aviso" role="alert">
+      <p>El servicio de pronóstico no respondió: la medición está en este navegador, pero todavía no en el historial.</p>
+      <button className="secondary" disabled={reintentando} onClick={volverAEnviar}>{reintentando ? 'Enviando…' : 'Reintentar envío'}</button>
+    </div>}
     {!actual && <p role="status">Calculando tendencia…</p>}
     {actual?.error && <div className="tendencia-estado">
       <p role="status">El servicio de pronóstico no está disponible.</p>
@@ -92,6 +128,7 @@ export default function TendenciaSignos({ perfil = 'paciente' }) {
       <p className="tendencia-modelo">
         {datos.paciente} · {datos.nombre} ({datos.unidad})
         {datos.modelo_usado && <> · Modelo: {datos.descripcion_modelo} · banda {Math.round(datos.nivel_confianza * 100)} %</>}
+        {textoLatencia(datos) && <> · <span className="tendencia-latencia">{textoLatencia(datos)}</span></>}
       </p>
       <GraficaTendencia datos={datos}/>
       <ul className="tendencia-leyenda" aria-label="Leyenda">
@@ -104,7 +141,7 @@ export default function TendenciaSignos({ perfil = 'paciente' }) {
       {datos.advertencias.length > 0 && !sinProyeccion && <ul className="tendencia-advertencias">
         {datos.advertencias.map((a, i) => <li key={a.regla + i} className={'tendencia-' + a.tipo}>{a.mensaje}</li>)}
       </ul>}
-      <p className="tendencia-nota">{datos.nota} El panel usa el historial de demostración del servicio de pronóstico, no las mediciones guardadas en este navegador.</p>
+      <p className="tendencia-nota">{datos.nota} Datos ficticios.</p>
     </>}
   </section>;
 }
