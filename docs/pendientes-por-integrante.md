@@ -18,4 +18,4 @@ Instrucciones para conectar cada módulo a la MariaDB única. Cada quien hace lo
 
 ## Gerald Villafan Alonso (pronóstico de signos vitales)
 
-- Arrancar la API con **`PRONOSTICO_SEED_DEMO=0`** y el usuario **`pronostico`** (SELECT en `pacientes` y `signos_vitales`, INSERT en `signos_vitales`). Se hace en la Fase 2.
+- Hecho: la API usa el usuario **`pronostico`** y ya no inserta datos demo al arrancar (equivale a `PRONOSTICO_SEED_DEMO=0` siempre; la variable se quitó porque ya no hay nada que desactivar). Sin `DB_HOST` responde 503.

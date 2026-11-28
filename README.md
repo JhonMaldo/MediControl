@@ -26,35 +26,65 @@ El expediente muestra la valoración y la consulta registradas. Los apartados de
 
 **Responsable de la tarea:** Gerald Villafan Alonso.
 
-Un modelo local de series de tiempo analiza el historial de cada paciente (frecuencia cardíaca, presión sistólica y diastólica, temperatura y saturación de oxígeno) y estima la tendencia de los próximos días con un margen de incertidumbre del 90 %. El panel **Tendencia de signos vitales** aparece en **Paciente → VitalWatch**, debajo de la frecuencia cardíaca, fijo en Andrea López, y en **Médico → Expediente → Signos**, con un selector de paciente. Es apoyo para el seguimiento médico, **no un diagnóstico**.
+Un modelo local de series de tiempo analiza el historial de cada paciente (frecuencia cardíaca, presión sistólica y diastólica, temperatura y saturación de oxígeno) y estima la tendencia de los próximos días con un margen de incertidumbre del 90 %. Es apoyo para el seguimiento médico, **no un diagnóstico**. Los datos son ficticios.
 
-1. Ejecuta `docker compose --profile pronostico up -d --build pronostico-signos`.
-2. Revisa `docker compose logs -f pronostico-signos` hasta que indique `API de pronóstico disponible (datos: mariadb)`. Cuando la tabla está vacía, el servicio crea el historial ficticio en MariaDB.
-3. Ejecuta `npm run dev` y abre **VitalWatch** o el expediente. Vite reenvía `/api/pronostico` a `http://127.0.0.1:8092`. Si la API corre en otra dirección, usa `PRONOSTICO_API_ORIGIN=http://host:puerto npm run dev`.
+**Recorrido de extremo a extremo:**
 
-**Modo local sin Docker** (lee los mismos datos de demostración en memoria, sin MariaDB):
+1. **Entrada:** en **Paciente → VitalWatch** o en la **valoración de enfermería** se capturan frecuencia, presión y, opcionales, temperatura y saturación. La app llama a `POST /api/pronostico/mediciones`, que valida y guarda en la tabla `signos_vitales` de la MariaDB única. Después se sigue llamando al análisis de atípicas de n8n igual que antes.
+2. **Proceso:** la API lee el historial del paciente en MariaDB, arma la serie diaria, entrena el modelo elegido con los últimos 180 días y verifica el resultado con las reglas R0-R6.
+3. **Salida:** el panel **Tendencia de signos vitales** (en VitalWatch, fijo en Andrea López, y en **Médico → Expediente → Signos**, con los pacientes de la Dra. Rivera) se vuelve a pedir solo y muestra la nueva medición, la proyección, el modelo usado y la latencia. Si la API no responde, la medición queda en el navegador con el botón **Reintentar envío**.
+
+**Levantarlo:**
+
+1. Levanta la base única y carga los datos (ver `db/README.md`).
+2. En un archivo `.env` en la raíz pon la contraseña del usuario `pronostico` y dónde está la base:
+   ```bash
+   PRONOSTICO_DB_PASSWORD=la-de-db/.env
+   PRONOSTICO_DB_HOST=host.docker.internal   # en la red del proyecto: la IP de la VPN del nodo de datos
+   PRONOSTICO_DB_PORT=3307                   # 3306 en el nodo de datos real
+   ```
+3. Ejecuta `docker compose --profile pronostico up -d --build pronostico-signos` y revisa `docker compose logs -f pronostico-signos` hasta ver `API de pronóstico disponible (datos: mariadb)`.
+4. Ejecuta `npx vite --host 127.0.0.1 --port 5400` (en esta computadora Windows reserva el 5173). Vite reenvía `/api/pronostico` a `http://127.0.0.1:8092`; si la API está en otra dirección, usa `PRONOSTICO_API_ORIGIN`.
+
+**Sin Docker** (la API en Python, contra la misma base):
 
 ```bash
 cd pronostico
 python -m venv .venv && .venv/Scripts/activate   # en Linux o macOS: source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app:app --port 8092
-python -m pytest            # pruebas
-python evaluar_modelos.py   # vuelve a comparar los modelos (unos 2 a 3 minutos)
+DB_HOST=127.0.0.1 DB_PORT=3307 DB_USER=pronostico DB_PASSWORD=... uvicorn app:app --port 8092
+python -m pytest            # pruebas (usan datos ficticios en memoria, no necesitan MariaDB)
 ```
 
-El panel usa el historial de MariaDB (datos de demostración). No usa las mediciones del recorrido que se guardan en el navegador. Para no chocar con la rama de inasistencia, este servicio tiene su propia base (`signos-db`, volumen `signos-data`). Al fusionar, el equipo puede unir ambas tablas en una sola MariaDB: los ids de los pacientes (1 Andrea López a 6 Elena Díaz) son los mismos.
+Sin `DB_HOST` la API responde 503: nunca muestra datos de demostración por accidente. El modo en memoria (`PRONOSTICO_MODO_DEMO=1`) existe solo para las pruebas. La API ya no inserta datos demo al arrancar; los datos históricos se cargan una vez con `db/seed/generar.py`.
 
 ### API
 
 | Ruta | Respuesta |
 |---|---|
-| `GET /api/pronostico/salud` | `{"estado": "ok", "modulo": "pronostico", "origen_datos": "mariadb"}` (o `"demo"`) |
-| `GET /api/pronostico/pacientes` | `[{"id": 1, "nombre": "Andrea López"}, …]` |
+| `GET /api/pronostico/salud` | `{"estado": "ok", "modulo": "pronostico", "origen_datos": "mariadb"}` (`"sin_configurar"` si falta `DB_HOST`) |
+| `GET /api/pronostico/pacientes?medico=rivera` | `[{"id": 1, "nombre": "Andrea López"}, …]`. Sin `medico`, todos |
+| `POST /api/pronostico/mediciones` | Guarda una medición. 201 con la medición guardada; 422 con `error` y `detalles` en español |
 | `GET /api/pronostico/pacientes/{id}?horizonte=7` | Los 5 signos del paciente, con la regla R6 aplicada |
 | `GET /api/pronostico/pacientes/{id}/signos/{signo}?horizonte=7&modelo=` | Un signo. `modelo` es opcional: `base`, `arima` o `prophet` |
 
-El horizonte va de 1 a 30 días (la interfaz ofrece 3, 7 y 14). Un signo, horizonte o modelo no válidos reciben 400, un paciente inexistente recibe 404 y una base de datos inaccesible recibe 503. Las respuestas se guardan en caché por paciente, signo, horizonte, modelo, última fecha medida y número de mediciones.
+El horizonte va de 1 a 30 días (la interfaz ofrece 3, 7 y 14). Un signo, horizonte o modelo no válidos reciben 400, un paciente inexistente recibe 404 y una base de datos inaccesible recibe 503.
+
+El POST revisa que el paciente exista, que la fecha sea válida y no esté en el futuro, que el origen sea `paciente` o `enfermeria`, que cada signo esté en su rango posible (frecuencia y presiones como enteros), que la sistólica y la diastólica vengan juntas y que la sistólica sea mayor. Temperatura y saturación son opcionales.
+
+**Caché y latencia.** La llave de la caché es paciente, signo, horizonte, modelo, número de mediciones, última `medido_en` y número de atípicas; se obtiene con una consulta ligera que resuelve el índice, sin leer el historial. Una medición nueva cambia la llave y obliga a recalcular. Cada respuesta trae `desde_cache` y `segundos_calculo` (lo que tardó esa respuesta, incluida la lectura de MariaDB), y el panel los muestra: "calculado en 0.92 s" o "respuesta desde caché en 6 ms".
+
+Metas por signo y petición: **menos de 2 s sin caché y menos de 100 ms con caché** (percentil 95). Medido con `python medir_latencia.py` sobre la base con 300 pacientes (20 pacientes al azar × 5 signos, resultado en `pronostico/resultados/latencia.json`):
+
+| Signo | Sin caché, mediana / p95 | Con caché, mediana / p95 |
+|---|---:|---:|
+| Frecuencia cardíaca | 0.85 s / 1.15 s | 6.1 ms / 6.8 ms |
+| Presión sistólica | 0.87 s / 1.05 s | 5.8 ms / 8.2 ms |
+| Presión diastólica | 0.79 s / 1.01 s | 6.4 ms / 7.8 ms |
+| Temperatura | 1.10 s / 1.33 s | 6.4 ms / 8.0 ms |
+| Saturación de oxígeno | 0.91 s / 1.04 s | 6.1 ms / 7.7 ms |
+
+Para llegar ahí se hicieron dos cambios medidos. (1) Abrir una conexión a MariaDB costaba ~130 ms, casi todo en preparar el cifrado TLS, y la consulta de la caché solo 2 ms: ahora cada hilo de la API reutiliza su conexión (con `autocommit`, para ver siempre las mediciones nuevas). (2) Con un año completo ARIMA pasaba de 2 s; los modelos se entrenan con los últimos 180 días, suficiente para proyectar una o dos semanas. La primera petición después de arrancar la API tarda más porque carga las librerías.
 
 ```bash
 curl -f http://127.0.0.1:8092/api/pronostico/salud
@@ -63,7 +93,7 @@ curl -f 'http://127.0.0.1:8092/api/pronostico/pacientes/4/signos/temperatura?hor
 curl -f 'http://127.0.0.1:8092/api/pronostico/pacientes/2?horizonte=7'
 ```
 
-Respuesta real de la tercera consulta (Sofía Pérez, temperatura). Aquí solo se muestran los últimos 3 días del historial; la API devuelve los 119 días. `segundos_calculo` cambia en cada ejecución:
+Respuesta real de la tercera consulta contra la MariaDB única (Sofía Pérez, temperatura), pedida por segunda vez, por eso `desde_cache` es `true`. Aquí solo se muestran los últimos 3 días del historial; la API devuelve los 365. `segundos_calculo` cambia en cada ejecución:
 
 ```json
 {
@@ -76,14 +106,14 @@ Respuesta real de la tercera consulta (Sofía Pérez, temperatura). Aquí solo s
   "nivel_confianza": 0.9,
   "horizonte": 3,
   "historial": [
-    {"fecha": "2026-11-17", "valor": null},
+    {"fecha": "2026-11-17", "valor": 38.3},
     {"fecha": "2026-11-18", "valor": null},
-    {"fecha": "2026-11-19", "valor": 38.45}
+    {"fecha": "2026-11-19", "valor": 38.5}
   ],
   "pronostico": [
-    {"fecha": "2026-11-20", "valor": 38.45, "inferior": 38.22, "superior": 38.68},
-    {"fecha": "2026-11-21", "valor": 38.45, "inferior": 38.12, "superior": 38.78},
-    {"fecha": "2026-11-22", "valor": 38.45, "inferior": 38.05, "superior": 38.85}
+    {"fecha": "2026-11-20", "valor": 38.5, "inferior": 38.25, "superior": 38.75},
+    {"fecha": "2026-11-21", "valor": 38.5, "inferior": 38.15, "superior": 38.85},
+    {"fecha": "2026-11-22", "valor": 38.5, "inferior": 38.07, "superior": 38.93}
   ],
   "modelo_usado": "arima",
   "descripcion_modelo": "ARIMA(0, 1, 0) tendencia='n'",
@@ -95,14 +125,15 @@ Respuesta real de la tercera consulta (Sofía Pérez, temperatura). Aquí solo s
     }
   ],
   "calidad_datos": {
-    "dias_totales": 119,
-    "dias_con_dato": 89,
-    "porcentaje_huecos": 25.2,
+    "dias_totales": 365,
+    "dias_con_dato": 293,
+    "porcentaje_huecos": 19.7,
     "valores_descartados": 0,
     "mediciones_atipicas_excluidas": 0
   },
   "nota": "Proyección estadística de apoyo para el seguimiento del paciente. No es un diagnóstico.",
-  "segundos_calculo": 1.064
+  "desde_cache": true,
+  "segundos_calculo": 0.006
 }
 ```
 
@@ -116,7 +147,7 @@ Respuesta real de la tercera consulta (Sofía Pérez, temperatura). Aquí solo s
 
 **Regla de elección por signo:** el menor MAE con una cobertura de la banda de al menos 75 % y sin más rechazos que el base. Si ninguno cumple, se usa el base.
 
-Resultados de la ejecución del 20 de noviembre de 2026 (datos de demostración, 20 ejercicios por signo y modelo; MAE y RMSE en la unidad del signo):
+Resultados de la ejecución del 20 de noviembre de 2026 (datos de demostración, 20 ejercicios por signo y modelo; MAE y RMSE en la unidad del signo). **Pendiente:** se repetirá leyendo la MariaDB única con los datos masivos y con el LSTM de PyTorch como cuarto modelo.
 
 | Signo | Modelo | MAE | RMSE | Cobertura | Rechazos | Tiempo (s) | Mejora vs. base |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -164,19 +195,19 @@ Rangos posibles y de referencia: frecuencia 30-220 / 60-100 lpm, sistólica 60-2
 
 ### Relación con la detección de lecturas atípicas
 
-La tabla `signos_vitales` tiene la columna `es_atipica`. La marca el módulo de lecturas atípicas de n8n. Este módulo no detecta atípicas: solo excluye las filas que ya llegan marcadas y las cuenta en `calidad_datos.mediciones_atipicas_excluidas`. Así, una lectura que el equipo ya identificó como atípica no desvía la tendencia. En la demo, Andrea López tiene dos mediciones marcadas (128 y 131 lpm).
+La tabla `signos_vitales` tiene la columna `es_atipica`. La marca el módulo de lecturas atípicas de n8n. Este módulo no detecta atípicas: solo excluye las filas que ya llegan marcadas y las cuenta en `calidad_datos.mediciones_atipicas_excluidas`. Así, una lectura que el equipo ya identificó como atípica no desvía la tendencia. En los datos generados hay 305 mediciones marcadas; Andrea López tiene dos.
 
 ### Cargar datos reales
 
-Usa el esquema de `pronostico/schema.sql`, carga registros compatibles y arranca con `PRONOSTICO_SEED_DEMO=0 docker compose --profile pronostico up -d --build pronostico-signos`. Si la tabla ya tiene datos, no se insertan los de demostración. Para empezar de cero, borra el volumen con `docker compose --profile pronostico down -v`. Con un historial distinto, conviene repetir la evaluación sobre esos datos: `docker compose exec pronostico-signos python evaluar_modelos.py` (dentro del contenedor lee MariaDB), luego `docker compose cp pronostico-signos:/app/resultados/. pronostico/resultados/` y vuelve a construir la imagen.
+El esquema está en `db/migraciones/` y los datos se cargan en la MariaDB única (ver `db/README.md`). La API de pronóstico no inserta datos propios: solo lee `signos_vitales` y guarda las mediciones que llegan por el POST. Con un historial distinto, conviene repetir la evaluación sobre esos datos con `python evaluar_modelos.py` (con las variables `DB_*` apuntando a la base) y volver a construir la imagen para que lleve el nuevo `resultados/modelo_elegido.json`.
 
 ### Seguridad y limitaciones
 
-- El prototipo no tiene autenticación. Por eso el puerto 8092 solo se publica en `127.0.0.1`. En producción, esta API debe ir detrás del backend, que valida la sesión y el rol. El backend también debe garantizar que un paciente solo consulte su propio historial.
+- El prototipo no tiene autenticación. Por eso el puerto 8092 solo se publica en `127.0.0.1` (o, en la red del proyecto, en la IP de la VPN). En producción, esta API debe ir detrás del backend, que valida la sesión y el rol. El backend también debe garantizar que un paciente solo consulte su propio historial.
 - El horizonte útil es corto. Más allá de unos días, la banda se ensancha y la proyección tiende al nivel reciente.
 - El modelo no anticipa cambios que todavía no empiezan. Solo prolonga lo que ya se ve en el historial.
 - La primera petición de cada combinación tarda más: alrededor de 1 segundo por signo con ARIMA, unos 2 con Prophet y unos 4 para los 5 signos de un paciente. Las siguientes salen de la caché.
-- El formulario actual de VitalWatch no captura temperatura ni saturación. Esos signos solo existen en los datos de demostración de MariaDB.
+- Temperatura y saturación son opcionales en los formularios: si casi nadie las captura, sus series tendrán más huecos y menos pronósticos.
 - Los datos son ficticios y las cifras de la evaluación dependen de ellos.
 
 Post-it para el tablero físico: **Pronóstico de signos vitales — Gerald Villafan Alonso**. La verificación consiste en levantar MariaDB y la API, revisar la tendencia en VitalWatch y en el expediente, y comparar con la evaluación.
