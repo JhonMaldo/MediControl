@@ -1,13 +1,16 @@
 """Servicio de pronóstico: une carga, preparación, modelo, verificación y caché.
 
 Es lo único que usa la API:
-    pacientes()
+    pacientes(medico=None)
+    registrar_medicion(datos_recibidos)            # entrada: valida y guarda en MariaDB
     pronosticar_signo(paciente_id, signo, horizonte, modelo=None)
     pronosticar_paciente(paciente_id, horizonte)   # 5 signos + regla R6
 """
 import copy
 import json
+import math
 import time
+from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -25,6 +28,14 @@ class PacienteNoEncontrado(Exception):
 
 class ParametroInvalido(Exception):
     pass
+
+
+class MedicionInvalida(Exception):
+    """La medición recibida no pasó la validación (la API responde 422)."""
+
+    def __init__(self, detalles):
+        super().__init__(detalles[0])
+        self.detalles = detalles
 
 
 def modelos_elegidos():
@@ -46,15 +57,102 @@ def validar(signo=None, horizonte=config.HORIZONTE_DEFECTO, modelo=None):
         raise ParametroInvalido(f"Modelo no válido: '{modelo}'. Usa uno de: {', '.join(config.MODELOS)}.")
 
 
-def pacientes():
-    return datos.listar_pacientes()
+def pacientes(medico=None):
+    return datos.listar_pacientes(medico)
 
 
 def _mediciones(paciente_id):
+    """Mediciones y nombre del paciente. Un paciente sin mediciones también es válido."""
     mediciones = datos.cargar_mediciones(paciente_id)
-    if mediciones.empty:
+    if not mediciones.empty:
+        return mediciones, mediciones["paciente"].iloc[-1]
+    nombre = datos.nombre_paciente(paciente_id)
+    if nombre is None:
         raise PacienteNoEncontrado(f"No existe el paciente {paciente_id}.")
-    return mediciones
+    return mediciones, nombre
+
+
+# ---------------------------------------------------------------------------
+# Entrada: nueva medición
+# ---------------------------------------------------------------------------
+ORIGENES = ("paciente", "enfermeria")
+SIGNOS_ENTEROS = ("frecuencia_cardiaca", "presion_sistolica", "presion_diastolica")   # SMALLINT en MariaDB
+
+
+def _es_numero(valor):
+    return isinstance(valor, (int, float)) and not isinstance(valor, bool) and math.isfinite(valor)
+
+
+def validar_medicion(recibido):
+    """Revisa la medición y la deja lista para guardar. Lanza MedicionInvalida con
+    todos los problemas encontrados, cada uno con un mensaje en español."""
+    if not isinstance(recibido, dict):
+        raise MedicionInvalida(["El cuerpo debe ser un objeto JSON con los datos de la medición."])
+    errores = []
+    medicion = {}
+
+    paciente_id = recibido.get("paciente_id")
+    if not (isinstance(paciente_id, int) and not isinstance(paciente_id, bool) and paciente_id > 0):
+        errores.append("paciente_id debe ser un número entero positivo.")
+    else:
+        medicion["paciente_id"] = paciente_id
+
+    texto = recibido.get("medido_en")
+    try:
+        medido_en = datetime.fromisoformat(texto).replace(tzinfo=None, microsecond=0) if isinstance(texto, str) else None
+    except ValueError:
+        medido_en = None
+    if medido_en is None:
+        errores.append("medido_en debe ser una fecha y hora válida, por ejemplo 2026-11-20T09:30.")
+    elif medido_en > datos.ahora() + timedelta(minutes=5):
+        errores.append("La fecha de la medición no puede estar en el futuro.")
+    elif medido_en.year < 2000:
+        errores.append("La fecha de la medición es demasiado antigua.")
+    else:
+        medicion["medido_en"] = medido_en
+
+    origen = recibido.get("origen")
+    if origen not in ORIGENES:
+        errores.append("origen debe ser 'paciente' o 'enfermeria'.")
+    else:
+        medicion["origen"] = origen
+
+    for signo, info in config.SIGNOS.items():
+        valor = recibido.get(signo)
+        medicion[signo] = None
+        if valor is None:
+            continue
+        minimo, maximo = info["posible"]
+        if not _es_numero(valor):
+            errores.append(f"{info['nombre']} debe ser un número.")
+        elif signo in SIGNOS_ENTEROS and valor != int(valor):
+            errores.append(f"{info['nombre']} debe ser un número entero.")
+        elif not minimo <= valor <= maximo:
+            errores.append(f"{info['nombre']} debe estar entre {minimo} y {maximo} {info['unidad']}.")
+        else:
+            medicion[signo] = int(valor) if signo in SIGNOS_ENTEROS else round(float(valor), 1)
+
+    if all(recibido.get(signo) is None for signo in config.SIGNOS):
+        errores.append("Captura al menos un signo vital.")
+    sistolica, diastolica = recibido.get("presion_sistolica"), recibido.get("presion_diastolica")
+    if (sistolica is None) != (diastolica is None):
+        errores.append("Captura la presión sistólica y la diastólica juntas.")
+    elif _es_numero(sistolica) and _es_numero(diastolica) and sistolica <= diastolica:
+        errores.append("La presión sistólica debe ser mayor que la diastólica.")
+
+    if not errores and datos.nombre_paciente(medicion["paciente_id"]) is None:
+        errores.append(f"No existe el paciente {medicion['paciente_id']}.")
+    if errores:
+        raise MedicionInvalida(errores)
+    return medicion
+
+
+def registrar_medicion(recibido):
+    """Valida y guarda una medición en signos_vitales. Regresa la medición guardada."""
+    medicion = validar_medicion(recibido)
+    nuevo_id = datos.guardar_medicion(medicion)
+    return {"id": nuevo_id, **medicion, "medido_en": medicion["medido_en"].isoformat(timespec="minutes"),
+            "paciente": datos.nombre_paciente(medicion["paciente_id"]), "es_atipica": False}
 
 
 def _numero(valor):
@@ -97,25 +195,30 @@ _cache = {}
 _CACHE_MAXIMO = 300
 
 
-def pronosticar_signo(paciente_id, signo, horizonte=config.HORIZONTE_DEFECTO, modelo=None, mediciones=None):
+def pronosticar_signo(paciente_id, signo, horizonte=config.HORIZONTE_DEFECTO, modelo=None, cargados=None):
+    """Pronóstico de un signo. segundos_calculo mide ESTA respuesta (incluida la lectura
+    de MariaDB) y desde_cache dice si salió de la caché, para que la latencia no engañe."""
+    inicio = time.perf_counter()
     validar(signo, horizonte, modelo)
-    mediciones = _mediciones(paciente_id) if mediciones is None else mediciones
+    mediciones, nombre = _mediciones(paciente_id) if cargados is None else cargados
     modelo = modelo or modelos_elegidos()[signo]
 
     # Caché: paciente, signo, horizonte, modelo, última fecha medida y número de
-    # mediciones (más las marcadas como atípicas, por si se marca una ya existente)
+    # mediciones (más las marcadas como atípicas, por si se marca una ya existente).
+    # Una medición nueva cambia el número de mediciones y obliga a recalcular.
     clave = (int(paciente_id), signo, horizonte, modelo, mediciones["medido_en"].max(),
              len(mediciones), int(mediciones["es_atipica"].sum()))
     if clave in _cache:
-        return copy.deepcopy(_cache[clave])
+        respuesta = copy.deepcopy(_cache[clave])
+        respuesta.update(desde_cache=True, segundos_calculo=round(time.perf_counter() - inicio, 3))
+        return respuesta
 
-    inicio = time.perf_counter()
     serie, calidad = preparar(mediciones, signo)
     tabla, usado, descripcion, advertencias = calcular(serie, calidad, signo, horizonte, modelo)
     info = config.SIGNOS[signo]
     respuesta = {
         "paciente_id": int(paciente_id),
-        "paciente": mediciones["paciente"].iloc[-1],
+        "paciente": nombre,
         "signo": signo,
         "nombre": info["nombre"],
         "unidad": info["unidad"],
@@ -131,6 +234,7 @@ def pronosticar_signo(paciente_id, signo, horizonte=config.HORIZONTE_DEFECTO, mo
         "advertencias": advertencias,
         "calidad_datos": calidad,
         "nota": config.NOTA,
+        "desde_cache": False,
         "segundos_calculo": round(time.perf_counter() - inicio, 3),
     }
     if len(_cache) >= _CACHE_MAXIMO:
@@ -148,8 +252,8 @@ def _tabla(pronostico):
 def pronosticar_paciente(paciente_id, horizonte=config.HORIZONTE_DEFECTO):
     """Los 5 signos. R6: si la sistólica no supera a la diastólica, ambas pasan al base."""
     validar(None, horizonte)
-    mediciones = _mediciones(paciente_id)
-    signos = {s: pronosticar_signo(paciente_id, s, horizonte, mediciones=mediciones) for s in config.LISTA_SIGNOS}
+    cargados = _mediciones(paciente_id)
+    signos = {s: pronosticar_signo(paciente_id, s, horizonte, cargados=cargados) for s in config.LISTA_SIGNOS}
 
     sistolica, diastolica = signos["presion_sistolica"], signos["presion_diastolica"]
     if sistolica["pronostico"] and diastolica["pronostico"]:
@@ -157,7 +261,7 @@ def pronosticar_paciente(paciente_id, horizonte=config.HORIZONTE_DEFECTO):
         if r6:
             for signo in ("presion_sistolica", "presion_diastolica"):
                 if signos[signo]["modelo_usado"] != "base":
-                    signos[signo] = pronosticar_signo(paciente_id, signo, horizonte, "base", mediciones)
+                    signos[signo] = pronosticar_signo(paciente_id, signo, horizonte, "base", cargados)
                 signos[signo]["advertencias"].insert(0, r6)
 
     return {"paciente_id": int(paciente_id), "paciente": sistolica["paciente"], "horizonte": horizonte,

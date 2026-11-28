@@ -1,21 +1,23 @@
 """API del pronóstico de signos vitales (FastAPI + uvicorn, puerto 8080 en el contenedor).
 
-    GET /api/pronostico/salud
-    GET /api/pronostico/pacientes
-    GET /api/pronostico/pacientes/{id}?horizonte=7
-    GET /api/pronostico/pacientes/{id}/signos/{signo}?horizonte=7&modelo=
+    GET  /api/pronostico/salud
+    GET  /api/pronostico/pacientes?medico=rivera
+    POST /api/pronostico/mediciones            (201 guardada, 422 datos no válidos)
+    GET  /api/pronostico/pacientes/{id}?horizonte=7
+    GET  /api/pronostico/pacientes/{id}/signos/{signo}?horizonte=7&modelo=
 
-El prototipo no tiene autenticación: el puerto solo se publica en 127.0.0.1.
-En producción esta API va detrás del backend, que valida la sesión y el rol.
+Lee y escribe en la MariaDB única del proyecto (variables DB_*). El prototipo no tiene
+autenticación: el puerto solo se publica en 127.0.0.1 o en la IP de la VPN. En
+producción esta API va detrás del backend, que valida la sesión y el rol.
 
-Modo local sin Docker (datos demo en memoria):
-    uvicorn app:app --port 8092
+Local contra la MariaDB del nodo de datos (db/compose.yaml):
+    DB_HOST=127.0.0.1 DB_PORT=3307 DB_USER=pronostico DB_PASSWORD=... uvicorn app:app --port 8092
 """
 import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 import config
@@ -28,12 +30,8 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
 @asynccontextmanager
 async def arranque(_app):
-    try:
-        insertadas = datos.preparar_base()
-        if insertadas:
-            registro.info("Se insertaron %s mediciones de demostración en MariaDB.", insertadas)
-    except datos.BaseNoDisponible as error:
-        registro.warning("MariaDB no respondió al arrancar: %s", error)
+    if datos.origen_datos() == "sin_configurar":
+        registro.warning("Falta DB_HOST: todas las rutas de datos responderán 503.")
     # Cargar las librerías ahora para que la primera petición no espere tanto
     from statsmodels.tsa.arima.model import ARIMA  # noqa: F401
     registro.info("API de pronóstico disponible (datos: %s).", datos.origen_datos())
@@ -81,8 +79,27 @@ def salud():
 
 
 @app.get("/api/pronostico/pacientes")
-def pacientes():
-    return _responder(servicio.pacientes)
+def pacientes(medico: str = ""):
+    """Todos los pacientes o, con ?medico=rivera, solo los de ese médico."""
+    return _responder(lambda: servicio.pacientes(medico or None))
+
+
+@app.post("/api/pronostico/mediciones")
+async def nueva_medicion(peticion: Request):
+    """Entrada del módulo: valida la medición y la guarda en signos_vitales."""
+    try:
+        recibido = await peticion.json()
+    except ValueError:
+        return JSONResponse(status_code=422, headers={"Cache-Control": "no-store"},
+                            content={"error": "El cuerpo debe ser JSON válido.", "detalles": ["El cuerpo debe ser JSON válido."]})
+    try:
+        guardada = servicio.registrar_medicion(recibido)
+    except servicio.MedicionInvalida as error:
+        return JSONResponse(status_code=422, headers={"Cache-Control": "no-store"},
+                            content={"error": error.detalles[0], "detalles": error.detalles})
+    except datos.BaseNoDisponible:
+        return _error(503, "La base de signos vitales no está disponible.")
+    return JSONResponse(status_code=201, content=guardada, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/pronostico/pacientes/{paciente_id}")
