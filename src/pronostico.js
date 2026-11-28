@@ -56,13 +56,120 @@ export function obtenerPronostico({ pacienteId, signo, horizonte, modelo, signal
   return pedir(urlPronostico(pacienteId, signo, horizonte, modelo), signal, validarRespuesta);
 }
 
-export function obtenerPacientes(signal) {
-  return pedir('/api/pronostico/pacientes', signal, lista => {
+// Con `medico` (por ejemplo 'rivera') la API regresa solo los pacientes de ese médico.
+export function obtenerPacientes(signal, medico) {
+  const url = '/api/pronostico/pacientes' + (medico ? '?' + new URLSearchParams({ medico }) : '');
+  return pedir(url, signal, lista => {
     if (!Array.isArray(lista) || lista.some(p => !Number.isInteger(p?.id) || typeof p?.nombre !== 'string')) {
       throw new Error('Lista de pacientes no válida');
     }
     return lista;
   });
+}
+
+// ---------------------------------------------------------------------------
+// Entrada: guardar en MariaDB las mediciones que se capturan en VitalWatch y en
+// la valoración de enfermería. El componente TendenciaSignos escucha estos eventos
+// para volver a pedir el pronóstico o avisar que hay mediciones sin guardar.
+// ---------------------------------------------------------------------------
+export const eventosPronostico = new EventTarget();
+const ORIGENES = { Paciente: 'paciente', 'Enfermería': 'enfermeria' };
+let pendientes = [];
+
+// Lee los campos opcionales del formulario (vacío = no se midió)
+export function signosOpcionales(valores) {
+  const numero = texto => (texto === undefined || String(texto).trim() === '' ? undefined : Number(texto));
+  const resultado = {};
+  const temperatura = numero(valores.temperature);
+  const saturacion = numero(valores.saturation);
+  if (Number.isFinite(temperatura)) resultado.temperature = temperatura;
+  if (Number.isFinite(saturacion)) resultado.saturation = saturacion;
+  return resultado;
+}
+
+const dosDigitos = n => String(n).padStart(2, '0');
+
+// Convierte una lectura de la app en el cuerpo que espera POST /api/pronostico/mediciones.
+// La app solo guarda la fecha; la hora es la de la captura.
+export function cuerpoMedicion(lectura, pacienteId, ahora = new Date()) {
+  return {
+    paciente_id: pacienteId,
+    medido_en: `${lectura.date}T${dosDigitos(ahora.getHours())}:${dosDigitos(ahora.getMinutes())}`,
+    origen: ORIGENES[lectura.source] ?? 'paciente',
+    frecuencia_cardiaca: lectura.pulse ?? null,
+    presion_sistolica: lectura.systolic ?? null,
+    presion_diastolica: lectura.diastolic ?? null,
+    temperatura: lectura.temperature ?? null,
+    saturacion_oxigeno: lectura.saturation ?? null,
+  };
+}
+
+function avisar(tipo, detalle) {
+  eventosPronostico.dispatchEvent(new CustomEvent(tipo, { detail: { ...detalle, pendientes: pendientes.length } }));
+}
+
+async function enviar(cuerpo, fetchFn) {
+  const respuesta = await fetchFn('/api/pronostico/mediciones', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(cuerpo),
+    signal: AbortSignal.timeout(TIEMPO_MAXIMO_MS),
+  });
+  const datos = await respuesta.json().catch(() => ({}));
+  return { estado: respuesta.status, datos };
+}
+
+// Guarda la lectura. Nunca lanza error: el resultado llega como evento.
+//   'guardada'  -> 201: el panel vuelve a pedir el pronóstico
+//   'rechazada' -> 422: datos no válidos (no tiene caso reintentar)
+//   'pendiente' -> la API no respondió: queda en la lista para reintentar
+export async function registrarMedicion(lectura, { pacienteId = 1, fetchFn = fetch, ahora = new Date() } = {}) {
+  const cuerpo = cuerpoMedicion(lectura, pacienteId, ahora);
+  try {
+    const { estado, datos } = await enviar(cuerpo, fetchFn);
+    if (estado === 201) {
+      avisar('guardada', { paciente_id: pacienteId, medicion: datos });
+      return 'guardada';
+    }
+    if (estado === 422) {
+      avisar('rechazada', { paciente_id: pacienteId, mensaje: datos.error ?? 'La medición no es válida.' });
+      return 'rechazada';
+    }
+  } catch {
+    // Sin respuesta: se trata igual que un 503
+  }
+  pendientes.push(cuerpo);
+  avisar('pendiente', { paciente_id: pacienteId });
+  return 'pendiente';
+}
+
+export function hayPendientes() {
+  return pendientes.length;
+}
+
+// Vuelve a enviar las mediciones que no se pudieron guardar.
+export async function reintentarPendientes({ fetchFn = fetch } = {}) {
+  const porEnviar = pendientes;
+  pendientes = [];
+  for (const cuerpo of porEnviar) {
+    try {
+      const { estado, datos } = await enviar(cuerpo, fetchFn);
+      if (estado === 201) { avisar('guardada', { paciente_id: cuerpo.paciente_id, medicion: datos }); continue; }
+      if (estado === 422) { avisar('rechazada', { paciente_id: cuerpo.paciente_id, mensaje: datos.error }); continue; }
+    } catch {
+      // sigue pendiente
+    }
+    pendientes.push(cuerpo);
+  }
+  if (pendientes.length) avisar('pendiente', { paciente_id: pendientes[0].paciente_id });
+  return pendientes.length;
+}
+
+// Texto de la latencia: distingue el cálculo real de la respuesta desde la caché
+export function textoLatencia(datos) {
+  if (!esNumero(datos?.segundos_calculo)) return '';
+  if (datos.desde_cache) return `respuesta desde caché en ${Math.max(1, Math.round(datos.segundos_calculo * 1000))} ms`;
+  return `calculado en ${datos.segundos_calculo.toFixed(2)} s`;
 }
 
 const diasEntre = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);

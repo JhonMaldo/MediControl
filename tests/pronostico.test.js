@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LIENZO, calcularGrafica, escala, obtenerPacientes, obtenerPronostico, urlPronostico, validarRespuesta } from '../src/pronostico.js';
+import {
+  LIENZO, calcularGrafica, cuerpoMedicion, escala, eventosPronostico, hayPendientes, obtenerPacientes, obtenerPronostico,
+  registrarMedicion, reintentarPendientes, signosOpcionales, textoLatencia, urlPronostico, validarRespuesta,
+} from '../src/pronostico.js';
 
 function respuesta(cambios = {}) {
   return {
@@ -112,4 +115,80 @@ test('la lista de pacientes se valida', async t => {
   t.mock.restoreAll();
   simularFetch(t, 200, [{ id: '1' }]);
   await assert.rejects(obtenerPacientes(), /no válida/);
+});
+
+// ---------------------------------------------------------------------------
+// Entrada: mediciones que se guardan en MariaDB
+// ---------------------------------------------------------------------------
+const lectura = { id: 'x', date: '2026-11-20', pulse: 105, systolic: 120, diastolic: 80, temperature: 38.4, source: 'Paciente' };
+const ahora = new Date(2026, 10, 20, 9, 5);
+
+function escuchar(tipo) {
+  const recibidos = [];
+  const oyente = evento => recibidos.push(evento.detail);
+  eventosPronostico.addEventListener(tipo, oyente);
+  return { recibidos, dejar: () => eventosPronostico.removeEventListener(tipo, oyente) };
+}
+
+test('lee los campos opcionales del formulario', () => {
+  assert.deepEqual(signosOpcionales({ temperature: '38.4', saturation: '' }), { temperature: 38.4 });
+  assert.deepEqual(signosOpcionales({ temperature: ' ', saturation: '95' }), { saturation: 95 });
+  assert.deepEqual(signosOpcionales({}), {});
+});
+
+test('arma el cuerpo de la medición con la hora de captura y el origen', () => {
+  assert.deepEqual(cuerpoMedicion(lectura, 1, ahora), {
+    paciente_id: 1, medido_en: '2026-11-20T09:05', origen: 'paciente', frecuencia_cardiaca: 105,
+    presion_sistolica: 120, presion_diastolica: 80, temperatura: 38.4, saturacion_oxigeno: null,
+  });
+  assert.equal(cuerpoMedicion({ ...lectura, source: 'Enfermería' }, 1, ahora).origen, 'enfermeria');
+});
+
+test('una medición guardada avisa para recalcular el pronóstico', async t => {
+  const llamadas = simularFetch(t, 201, { id: 9, paciente: 'Andrea López' });
+  const evento = escuchar('guardada');
+  assert.equal(await registrarMedicion(lectura, { ahora }), 'guardada');
+  evento.dejar();
+  assert.equal(llamadas[0].url, '/api/pronostico/mediciones');
+  assert.equal(llamadas[0].opciones.method, 'POST');
+  assert.equal(JSON.parse(llamadas[0].opciones.body).temperatura, 38.4);
+  assert.equal(evento.recibidos[0].paciente_id, 1);
+  assert.equal(evento.recibidos[0].medicion.id, 9);
+});
+
+test('un 422 se muestra como rechazo y no queda pendiente', async t => {
+  simularFetch(t, 422, { error: 'La presión sistólica debe ser mayor que la diastólica.' });
+  const evento = escuchar('rechazada');
+  assert.equal(await registrarMedicion(lectura, { ahora }), 'rechazada');
+  evento.dejar();
+  assert.match(evento.recibidos[0].mensaje, /sistólica/);
+  assert.equal(hayPendientes(), 0);
+});
+
+test('si la API no responde la medición queda pendiente y se puede reintentar', async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('fetch failed'); });
+  const pendiente = escuchar('pendiente');
+  assert.equal(await registrarMedicion(lectura, { ahora }), 'pendiente');
+  pendiente.dejar();
+  assert.equal(hayPendientes(), 1);
+  assert.equal(pendiente.recibidos[0].pendientes, 1);
+  t.mock.restoreAll();
+  simularFetch(t, 201, { id: 10 });
+  const guardada = escuchar('guardada');
+  assert.equal(await reintentarPendientes(), 0);
+  guardada.dejar();
+  assert.equal(guardada.recibidos.length, 1);
+  assert.equal(hayPendientes(), 0);
+});
+
+test('la latencia distingue el cálculo real de la caché', () => {
+  assert.equal(textoLatencia({ segundos_calculo: 0.842, desde_cache: false }), 'calculado en 0.84 s');
+  assert.equal(textoLatencia({ segundos_calculo: 0.0123, desde_cache: true }), 'respuesta desde caché en 12 ms');
+  assert.equal(textoLatencia({}), '');
+});
+
+test('pide solo los pacientes del médico', async t => {
+  const llamadas = simularFetch(t, 200, [{ id: 1, nombre: 'Andrea López' }]);
+  await obtenerPacientes(undefined, 'rivera');
+  assert.equal(llamadas[0].url, '/api/pronostico/pacientes?medico=rivera');
 });

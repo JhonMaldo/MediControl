@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import TendenciaSignos from './TendenciaSignos.jsx';
+import CamposSignosOpcionales from './CamposSignosOpcionales.jsx';
+import { registrarMedicion, signosOpcionales } from './pronostico.js';
 import { Activity, Bell, CalendarDays, ClipboardList, FileText, FlaskConical, FolderOpen, HeartPulse, LayoutDashboard, LockKeyhole, Search, Stethoscope, UserRound } from 'lucide-react';
 import { analyzePulse } from './vitalwatch.js';
 import './style.css';
@@ -142,6 +144,7 @@ function App() {
     const readings = [...data.readings, pendingReading].sort((a, b) => a.date.localeCompare(b.date));
     update({ ...changes, readings }, message);
     void runAnalysis(pendingReading, readings);
+    void registrarMedicion(pendingReading);
   };
   const saveForm = (event, submit) => {
     event.preventDefault();
@@ -156,7 +159,7 @@ function App() {
       setNotice('La presión sistólica debe ser mayor que la diastólica.');
       return null;
     }
-    return { pulse, systolic, diastolic };
+    return { pulse, systolic, diastolic, ...signosOpcionales(values) };
   };
   const heading = page === 'home'
     ? { patient: 'Hola, Andrea López', nurse: 'Citas de hoy', doctor: 'Bienvenida, Dra. Rivera' }[role]
@@ -308,7 +311,7 @@ function App() {
               const reading = { ...vital, id: crypto.randomUUID(), date: new Date().toLocaleDateString('sv-SE'), source: 'Enfermería' };
               saveReading(reading, { status: 'assessed', assessment: { ...values, ...vital } }, 'Valoración guardada en el expediente.');
             })}>
-              <MeasurementFields/>
+              <MeasurementFields/><CamposSignosOpcionales/>
               <div className="form-grid">
                 <label>Peso (kg)<input name="weight" type="number" min="0.1" step="0.1" required/></label>
                 <label>Estatura (cm)<input name="height" type="number" min="1" step="0.1" required/></label>
@@ -347,7 +350,7 @@ function App() {
             setShowReading(false);
           })}>
             <label>Fecha<input name="date" type="date" required defaultValue={new Date().toLocaleDateString('sv-SE')}/></label>
-            <MeasurementFields/><button className="primary">Guardar medición</button>
+            <MeasurementFields/><CamposSignosOpcionales/><button className="primary">Guardar medición</button>
           </form></Panel>}
           <Panel title="Historial de mediciones"><div className="table-wrap"><table>
             <thead><tr><th>Fecha</th><th>Frecuencia</th><th>Presión</th><th>Origen</th><th>Análisis de frecuencia</th></tr></thead>
