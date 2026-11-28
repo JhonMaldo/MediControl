@@ -1,0 +1,5 @@
+# PyTorch solo para CPU, desde el índice oficial de PyTorch.
+# La versión por defecto de PyPI trae CUDA y hace que la imagen pese varios GB.
+# Se instala ANTES que requirements.txt (ver Dockerfile).
+--index-url https://download.pytorch.org/whl/cpu
+torch==2.14.1+cpu
