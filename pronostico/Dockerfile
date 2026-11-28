@@ -4,7 +4,7 @@ WORKDIR /app
 ENV PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY *.py schema.sql pytest.ini ./
+COPY *.py pytest.ini ./
 COPY resultados/ resultados/
 COPY tests/ tests/
 EXPOSE 8080
