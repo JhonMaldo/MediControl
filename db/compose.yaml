@@ -18,7 +18,10 @@ services:
       MARIADB_DATABASE: ${MARIADB_DATABASE:-medicontrol}
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Define MARIADB_ROOT_PASSWORD en db/.env}
       TZ: America/Mexico_City
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    # skip-name-resolve: MariaDB no busca el nombre DNS de cada cliente al conectar; en la
+    # VPN no hay DNS inverso y esa búsqueda puede retrasar o colgar las conexiones. Los
+    # usuarios están definidos con '%', así que no se depende de nombres de host.
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--skip-name-resolve"]
     ports:
       - "${DB_VPN_IP:?Define DB_VPN_IP en db/.env}:${DB_PUERTO:-3306}:3306"
     volumes:
