@@ -3,7 +3,7 @@
 # Lo ejecuta la imagen oficial de MariaDB al crear la base por primera vez
 # (docker-entrypoint-initdb.d). Las contraseñas vienen de db/.env, nunca de Git.
 #
-#   pronostico    Gerald    lee pacientes y signos; guarda mediciones nuevas
+#   pronostico    Gerald    lee pacientes (y su médico) y signos; guarda mediciones nuevas
 #   inasistencia  Melanie   lee pacientes y citas; solo cambia `confirmacion`
 #   expediente    Fabrizio y Daniel (RAG y resumen): solo lectura del expediente
 #   automatizacion Jonathan (n8n): lee signos, marca es_atipica y registra alertas
@@ -27,6 +27,7 @@ mariadb --protocol=socket --user=root --password="${MARIADB_ROOT_PASSWORD}" --da
 	GRANT SELECT ON ${MARIADB_DATABASE}.pacientes TO 'pronostico'@'%';
 	GRANT SELECT, INSERT ON ${MARIADB_DATABASE}.signos_vitales TO 'pronostico'@'%';
 	GRANT SELECT ON ${MARIADB_DATABASE}.v_signos_diarios TO 'pronostico'@'%';
+	GRANT SELECT ON ${MARIADB_DATABASE}.v_pacientes_medico TO 'pronostico'@'%';
 
 	CREATE USER 'inasistencia'@'%' IDENTIFIED BY '${DB_PASS_INASISTENCIA}';
 	GRANT SELECT ON ${MARIADB_DATABASE}.pacientes TO 'inasistencia'@'%';

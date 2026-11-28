@@ -111,7 +111,7 @@ erDiagram
 
 | Usuario | Módulo | Permisos |
 |---|---|---|
-| `pronostico` | Pronóstico (Gerald) | SELECT en `pacientes`, `v_signos_diarios`; SELECT e INSERT en `signos_vitales` |
+| `pronostico` | Pronóstico (Gerald) | SELECT en `pacientes`, `v_pacientes_medico`, `v_signos_diarios`; SELECT e INSERT en `signos_vitales` |
 | `inasistencia` | Inasistencia (Melanie) | SELECT en `pacientes`, `citas`, `v_asistencia_paciente`; UPDATE solo de la columna `confirmacion` en `citas` |
 | `expediente` | RAG (Fabrizio) y resumen (Daniel) | Solo SELECT en `pacientes`, `v_pacientes_medico` y las tablas del expediente |
 | `automatizacion` | n8n (Jonathan) | SELECT en `pacientes` y `signos_vitales`; UPDATE solo de `es_atipica`; SELECT e INSERT en `alertas`; UPDATE de `enviada_en` y `canal` |
