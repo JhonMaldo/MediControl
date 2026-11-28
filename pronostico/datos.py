@@ -1,41 +1,57 @@
-"""Carga de mediciones: MariaDB o datos de demostración en memoria.
+"""Acceso a datos del pronóstico: MariaDB única del proyecto.
 
 Es el único módulo que sabe de dónde vienen los datos.
-    - Si existe DB_HOST, lee la tabla signos_vitales de MariaDB con PyMySQL.
-      Con SEED_DEMO=1 y la tabla vacía, inserta los datos demo (preparar_base).
-    - Si no existe DB_HOST, usa los datos de demo.py en memoria (modo local).
+    - Flujo normal: lee y escribe en MariaDB (variables DB_HOST, DB_PORT, DB_NAME,
+      DB_USER y DB_PASSWORD; usuario `pronostico` con permisos mínimos).
+    - Solo para las pruebas: con PRONOSTICO_MODO_DEMO=1 y sin DB_HOST usa los datos
+      ficticios de demo.py en memoria (tests/conftest.py lo activa).
+    - Sin ninguna de las dos, la API responde 503: nunca muestra datos de demostración
+      por accidente.
 
-Este módulo NO detecta lecturas atípicas: eso lo hace el módulo de Jonathan.
+Este módulo NO detecta lecturas atípicas: eso lo hace el flujo de n8n (Jonathan).
 Solo separa las filas que ya llegan marcadas con es_atipica = TRUE.
 """
 import os
+from datetime import datetime
 
 import pandas as pd
 
 import config
-from demo import demo_rows
+from demo import PACIENTES, demo_rows
 
 COLUMNAS_TABLA = ["paciente_id", "paciente", "medido_en", *config.LISTA_SIGNOS, "origen", "es_atipica"]
 
 
 class BaseNoDisponible(Exception):
-    """MariaDB no responde."""
+    """MariaDB no responde o la conexión no está configurada."""
 
 
 def origen_datos():
-    return "mariadb" if os.environ.get("DB_HOST") else "demo"
+    if os.environ.get("DB_HOST"):
+        return "mariadb"
+    if os.environ.get("PRONOSTICO_MODO_DEMO") == "1":
+        return "demo"
+    return "sin_configurar"
 
 
+def _revisar_configuracion():
+    if origen_datos() == "sin_configurar":
+        raise BaseNoDisponible("Falta DB_HOST: el pronóstico solo trabaja con la MariaDB del proyecto.")
+
+
+# ---------------------------------------------------------------------------
+# MariaDB
+# ---------------------------------------------------------------------------
 def _conectar():
     import pymysql
     try:
         return pymysql.connect(
             host=os.environ["DB_HOST"], port=int(os.environ.get("DB_PORT", "3306")),
             user=os.environ["DB_USER"], password=os.environ["DB_PASSWORD"],
-            database=os.environ["DB_NAME"], cursorclass=pymysql.cursors.DictCursor,
-            connect_timeout=5, read_timeout=10, charset="utf8mb4",
+            database=os.environ.get("DB_NAME", "medicontrol"), cursorclass=pymysql.cursors.DictCursor,
+            connect_timeout=5, read_timeout=10, write_timeout=10, charset="utf8mb4",
         )
-    except pymysql.MySQLError as error:
+    except (pymysql.MySQLError, KeyError) as error:
         raise BaseNoDisponible(str(error)) from error
 
 
@@ -49,28 +65,9 @@ def _consultar(sql, parametros=()):
         raise BaseNoDisponible(str(error)) from error
 
 
-def preparar_base():
-    """Con SEED_DEMO=1 y la tabla vacía, inserta el historial de demostración."""
-    if origen_datos() != "mariadb" or os.environ.get("SEED_DEMO") != "1":
-        return 0
-    import pymysql
-    try:
-        with _conectar() as conexion, conexion.cursor() as cursor:
-            cursor.execute("SELECT 1 FROM signos_vitales LIMIT 1")
-            if cursor.fetchone() is not None:
-                return 0
-            filas = demo_rows()
-            cursor.executemany(
-                f"INSERT INTO signos_vitales ({', '.join(COLUMNAS_TABLA)}) "
-                f"VALUES ({', '.join(['%s'] * len(COLUMNAS_TABLA))})",
-                [tuple(fila[c] for c in COLUMNAS_TABLA) for fila in filas],
-            )
-            conexion.commit()
-            return len(filas)
-    except pymysql.MySQLError as error:
-        raise BaseNoDisponible(str(error)) from error
-
-
+# ---------------------------------------------------------------------------
+# Datos de demostración en memoria (solo pruebas)
+# ---------------------------------------------------------------------------
 _demo = None
 
 
@@ -83,6 +80,15 @@ def _tabla_demo():
     return _demo
 
 
+def reiniciar_demo():
+    """Vuelve los datos en memoria a su estado inicial (lo usan las pruebas)."""
+    global _demo
+    _demo = None
+
+
+# ---------------------------------------------------------------------------
+# Funciones públicas
+# ---------------------------------------------------------------------------
 def _normalizar(tabla):
     """Mismas columnas y tipos sin importar el origen."""
     tabla = pd.DataFrame(tabla, columns=config.COLUMNAS)
@@ -97,7 +103,8 @@ def _normalizar(tabla):
 
 
 def cargar_mediciones(paciente_id=None):
-    """Regresa las mediciones (de un paciente o de todos) con config.COLUMNAS."""
+    """Mediciones de un paciente (o de todos) con las columnas de config.COLUMNAS."""
+    _revisar_configuracion()
     if origen_datos() == "mariadb":
         sql = f"SELECT id, {', '.join(COLUMNAS_TABLA)} FROM signos_vitales"
         parametros = ()
@@ -111,15 +118,60 @@ def cargar_mediciones(paciente_id=None):
     return _normalizar(tabla.copy())
 
 
-def listar_pacientes():
-    """[{id, nombre}] de los pacientes con al menos una medición."""
+def listar_pacientes(medico=None):
+    """[{id, nombre}]. Con `medico` (clave, por ejemplo 'rivera'), solo sus pacientes."""
+    _revisar_configuracion()
     if origen_datos() == "mariadb":
-        filas = _consultar("SELECT paciente_id, MAX(paciente) AS paciente FROM signos_vitales "
-                           "GROUP BY paciente_id ORDER BY paciente_id")
-    else:
-        filas = (_tabla_demo().groupby("paciente_id", as_index=False)["paciente"].last()
-                 .to_dict("records"))
-    return [{"id": int(f["paciente_id"]), "nombre": f["paciente"]} for f in filas]
+        if medico:
+            filas = _consultar("SELECT id, nombre FROM v_pacientes_medico WHERE medico_clave = %s ORDER BY nombre", (medico,))
+        else:
+            filas = _consultar("SELECT id, nombre FROM pacientes ORDER BY id")
+        return [{"id": int(f["id"]), "nombre": f["nombre"]} for f in filas]
+    # En la demo todos los pacientes son de la Dra. Rivera
+    if medico and medico != "rivera":
+        return []
+    return [{"id": pid, "nombre": nombre} for pid, nombre in PACIENTES.items()]
+
+
+def nombre_paciente(paciente_id):
+    """Nombre del paciente, o None si no existe."""
+    _revisar_configuracion()
+    if origen_datos() == "mariadb":
+        filas = _consultar("SELECT nombre FROM pacientes WHERE id = %s", (int(paciente_id),))
+        return filas[0]["nombre"] if filas else None
+    return PACIENTES.get(int(paciente_id))
+
+
+def guardar_medicion(medicion):
+    """Inserta una medición ya validada y regresa su id.
+
+    `medicion` trae paciente_id, medido_en (datetime), origen y los signos (None si no
+    se midieron). El nombre del paciente lo llena el trigger de MariaDB.
+    """
+    _revisar_configuracion()
+    columnas = ["paciente_id", "medido_en", *config.LISTA_SIGNOS, "origen"]
+    if origen_datos() == "mariadb":
+        import pymysql
+        try:
+            with _conectar() as conexion, conexion.cursor() as cursor:
+                cursor.execute(
+                    f"INSERT INTO signos_vitales ({', '.join(columnas)}) VALUES ({', '.join(['%s'] * len(columnas))})",
+                    tuple(medicion[c] for c in columnas))
+                conexion.commit()
+                return int(cursor.lastrowid)
+        except pymysql.MySQLError as error:
+            raise BaseNoDisponible(str(error)) from error
+    global _demo
+    tabla = _tabla_demo()
+    nueva = {c: medicion[c] for c in columnas}
+    nueva.update(id=int(tabla["id"].max()) + 1, paciente=PACIENTES[int(medicion["paciente_id"])], es_atipica=False)
+    _demo = pd.concat([tabla, pd.DataFrame([nueva])], ignore_index=True)
+    return nueva["id"]
+
+
+def ahora():
+    """Hora actual del servidor (se puede reemplazar en las pruebas)."""
+    return datetime.now()
 
 
 def separar_atipicas(mediciones):
