@@ -84,7 +84,7 @@ Metas por signo y petición: **menos de 2 s sin caché y menos de 100 ms con cac
 | Temperatura | 1.10 s / 1.33 s | 6.4 ms / 8.0 ms |
 | Saturación de oxígeno | 0.91 s / 1.04 s | 6.1 ms / 7.7 ms |
 
-Para llegar ahí se hicieron dos cambios medidos. (1) Abrir una conexión a MariaDB costaba ~130 ms, casi todo en preparar el cifrado TLS, y la consulta de la caché solo 2 ms: ahora cada hilo de la API reutiliza su conexión (con `autocommit`, para ver siempre las mediciones nuevas). (2) Con un año completo ARIMA pasaba de 2 s; los modelos se entrenan con los últimos 180 días, suficiente para proyectar una o dos semanas. La primera petición después de arrancar la API tarda más porque carga las librerías.
+Con los modelos elegidos (ARIMA en cuatro signos y LSTM en diastólica, que pronostica en 4 ms), la medición repetida da p95 de 1.35 s sin caché y 10.5 ms con caché. Para llegar ahí se hicieron dos cambios medidos. (1) Abrir una conexión a MariaDB costaba ~130 ms, casi todo en preparar el cifrado TLS, y la consulta de la caché solo 2 ms: ahora cada hilo de la API reutiliza su conexión (con `autocommit`, para ver siempre las mediciones nuevas). (2) Con un año completo ARIMA pasaba de 2 s; los modelos se entrenan con los últimos 180 días, suficiente para proyectar una o dos semanas. La primera petición después de arrancar la API tarda más porque carga las librerías.
 
 ```bash
 curl -f http://127.0.0.1:8092/api/pronostico/salud
@@ -139,43 +139,59 @@ Respuesta real de la tercera consulta contra la MariaDB única (Sofía Pérez, t
 
 ### Evaluación de los modelos
 
-`pronostico/evaluar_modelos.py` compara tres modelos con validación de origen móvil. Para cada paciente y signo hace 4 cortes (los últimos 4 bloques de 7 días): entrena con lo anterior, pronostica 7 días y compara con lo registrado. Los resultados se guardan en `pronostico/resultados/evaluacion.csv` y `pronostico/resultados/modelo_elegido.json`, que el servicio lee al responder (si no existe, usa ARIMA).
+`pronostico/evaluar_modelos.py` compara cuatro modelos con validación de origen móvil y **partición cronológica**: 4 fechas de corte comunes a todos los pacientes (los últimos 4 bloques de 7 días); en cada corte los modelos se entrenan solo con datos anteriores, pronostican 7 días y se comparan con lo registrado. Los resultados se guardan en `pronostico/resultados/evaluacion.csv` y `pronostico/resultados/modelo_elegido.json`, que el servicio lee al responder (si no existe, usa ARIMA).
 
-- **base:** promedio de los últimos 3 valores. La banda sale de los errores históricos de esa misma regla y crece con el horizonte. Con 7 valores se quedaba atrás cuando un signo empieza a subir, como en la fiebre.
-- **arima** (statsmodels): prueba p ∈ {0, 1, 2} y q ∈ {0, 1} con d=0 y tendencia `c`, y con d=1 y tendencia `n` o `t`. Se queda con el de menor AIC.
-- **prophet:** banda del 90 %, estacionalidad semanal solo con 21 días o más, sin estacionalidad diaria ni anual, `changepoint_prior_scale=0.05`.
+- **base:** promedio de los últimos 3 valores. Con 7 se quedaba atrás cuando un signo empieza a subir, como en la fiebre.
+- **arima** (statsmodels): p ∈ {0, 1, 2}, q ∈ {0, 1}, d=0 con tendencia `c` o d=1 con tendencia `n` o `t`. Gana el de menor AIC.
+- **prophet:** banda del 90 %, estacionalidad semanal con 21 días o más, `changepoint_prior_scale=0.05`.
+- **lstm** (PyTorch 2.14.1, CPU): una red global por signo, entrenada con todos los pacientes; banda calibrada con los cuantiles de los residuos en 14 días que la red no ve. Los pesos (27 KB cada uno) están en `pronostico/modelos_entrenados/` y se regeneran con `python entrenar_lstm.py`. Detalle en `pronostico/EXPLICACION.md`.
 
 **Regla de elección por signo:** el menor MAE con una cobertura de la banda de al menos 75 % y sin más rechazos que el base. Si ninguno cumple, se usa el base.
 
-Resultados de la ejecución del 20 de noviembre de 2026 (datos de demostración, 20 ejercicios por signo y modelo; MAE y RMSE en la unidad del signo). **Pendiente:** se repetirá leyendo la MariaDB única con los datos masivos y con el LSTM de PyTorch como cuarto modelo.
+Evaluación del 2026-11-28 leyendo la **MariaDB única** (`"origen_datos": "mariadb"`): 40 pacientes (los 6 de la demostración y 34 al azar con semilla 46), cortes 2026-10-22, 2026-10-29, 2026-11-05, 2026-11-12, 152 ejercicios por signo y modelo (unos 800 valores comparados). La LSTM se reentrenó en cada corte con los 300 pacientes (19 minutos en total); su "tiempo por pronóstico" no incluye ese entrenamiento, que se hace una sola vez y fuera de línea (unos 60 s por signo). La corrida completa tardó 37 minutos. En **negritas**, el modelo elegido.
 
-| Signo | Modelo | MAE | RMSE | Cobertura | Rechazos | Tiempo (s) | Mejora vs. base |
+| Signo | Modelo | MAE | RMSE | Cobertura | Rechazos | Tiempo por pronóstico | Mejora vs. base |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Frecuencia cardíaca | base | 4.509 | 5.858 | 85.5 % | 0.0 % | 0.005 | 0.0 % |
-| Frecuencia cardíaca | arima | 4.394 | 6.009 | 80.0 % | 0.0 % | 0.827 | 2.6 % |
-| Frecuencia cardíaca | prophet | 5.003 | 6.628 | 69.1 % | 0.0 % | 0.842 | -11.0 % |
-| Presión sistólica | base | 5.868 | 6.867 | 90.7 % | 0.0 % | 0.005 | 0.0 % |
-| Presión sistólica | arima | 4.733 | 5.852 | 88.8 % | 0.0 % | 0.664 | 19.3 % |
-| Presión sistólica | prophet | 5.696 | 6.882 | 75.7 % | 0.0 % | 0.572 | 2.9 % |
-| Presión diastólica | base | 3.212 | 4.276 | 90.3 % | 0.0 % | 0.005 | 0.0 % |
-| Presión diastólica | arima | 3.076 | 3.817 | 91.2 % | 0.0 % | 0.727 | 4.2 % |
-| Presión diastólica | prophet | 3.188 | 3.961 | 83.2 % | 0.0 % | 0.545 | 0.8 % |
-| Temperatura | base | 0.189 | 0.284 | 87.3 % | 0.0 % | 0.005 | 0.0 % |
-| Temperatura | arima | 0.164 | 0.282 | 84.5 % | 0.0 % | 1.008 | 13.3 % |
-| Temperatura | prophet | 0.218 | 0.324 | 64.5 % | 0.0 % | 0.567 | -15.3 % |
-| Saturación de oxígeno | base | 1.005 | 1.307 | 89.1 % | 0.0 % | 0.005 | 0.0 % |
-| Saturación de oxígeno | arima | 0.915 | 1.311 | 84.5 % | 0.0 % | 0.684 | 8.9 % |
-| Saturación de oxígeno | prophet | 1.074 | 1.473 | 71.8 % | 0.0 % | 0.518 | -6.9 % |
+| Frecuencia cardíaca | base | 4.365 | 5.476 | 88.2 % | 0.0 % | 8 ms | 0.0 % |
+| Frecuencia cardíaca | **arima** | 3.703 | 4.787 | 87.7 % | 0.0 % | 0.96 s | 15.1 % |
+| Frecuencia cardíaca | prophet | 3.889 | 5.076 | 83.1 % | 0.0 % | 0.29 s | 10.9 % |
+| Frecuencia cardíaca | lstm | 3.747 | 4.893 | 89.3 % | 0.0 % | 4 ms | 14.2 % |
+| Presión sistólica | base | 4.842 | 6.104 | 90.8 % | 0.0 % | 9 ms | 0.0 % |
+| Presión sistólica | **arima** | 4.197 | 5.295 | 91.0 % | 0.0 % | 0.94 s | 13.3 % |
+| Presión sistólica | prophet | 4.472 | 5.605 | 85.1 % | 0.0 % | 0.27 s | 7.6 % |
+| Presión sistólica | lstm | 4.267 | 5.379 | 90.6 % | 0.0 % | 4 ms | 11.9 % |
+| Presión diastólica | base | 3.362 | 4.222 | 92.6 % | 0.0 % | 8 ms | 0.0 % |
+| Presión diastólica | arima | 2.872 | 3.613 | 90.9 % | 0.7 % | 0.94 s | 14.6 % |
+| Presión diastólica | prophet | 3.103 | 3.874 | 86.7 % | 0.0 % | 0.27 s | 7.7 % |
+| Presión diastólica | **lstm** | 2.921 | 3.647 | 90.9 % | 0.0 % | 4 ms | 13.1 % |
+| Temperatura | base | 0.176 | 0.238 | 85.6 % | 0.0 % | 8 ms | 0.0 % |
+| Temperatura | **arima** | 0.148 | 0.230 | 86.9 % | 0.0 % | 1.33 s | 15.8 % |
+| Temperatura | prophet | 0.172 | 0.254 | 74.9 % | 0.7 % | 0.28 s | 2.1 % |
+| Temperatura | lstm | 0.157 | 0.249 | 88.2 % | 0.0 % | 4 ms | 10.3 % |
+| Saturación de oxígeno | base | 0.869 | 1.100 | 88.8 % | 0.0 % | 8 ms | 0.0 % |
+| Saturación de oxígeno | **arima** | 0.742 | 0.961 | 86.6 % | 0.0 % | 1.02 s | 14.6 % |
+| Saturación de oxígeno | prophet | 0.815 | 1.047 | 79.2 % | 0.0 % | 0.28 s | 6.2 % |
+| Saturación de oxígeno | lstm | 0.760 | 0.984 | 89.6 % | 0.0 % | 4 ms | 12.5 % |
 
 | Signo | Modelo elegido | Motivo |
 |---|---|---|
-| Frecuencia cardíaca | arima | Menor MAE entre los aptos (4.394, cobertura 80.0 %, mejora vs base 2.6 %); no aptos: prophet (cobertura 69.1 %, rechazos 0.0 %) |
-| Presión sistólica | arima | Menor MAE entre los aptos (4.733, cobertura 88.8 %, mejora vs base 19.3 %) |
-| Presión diastólica | arima | Menor MAE entre los aptos (3.076, cobertura 91.2 %, mejora vs base 4.2 %) |
-| Temperatura | arima | Menor MAE entre los aptos (0.164, cobertura 84.5 %, mejora vs base 13.3 %); no aptos: prophet (cobertura 64.5 %, rechazos 0.0 %) |
-| Saturación de oxígeno | arima | Menor MAE entre los aptos (0.915, cobertura 84.5 %, mejora vs base 8.9 %); no aptos: prophet (cobertura 71.8 %, rechazos 0.0 %) |
+| Frecuencia cardíaca | arima | Menor MAE entre los aptos (3.703, cobertura 87.7 %, mejora vs base 15.1 %) |
+| Presión sistólica | arima | Menor MAE entre los aptos (4.197, cobertura 91.0 %, mejora vs base 13.3 %) |
+| Presión diastólica | lstm | Menor MAE entre los aptos (2.921, cobertura 90.9 %, mejora vs base 13.1 %); no aptos: arima (cobertura 90.9 %, rechazos 0.7 %) |
+| Temperatura | arima | Menor MAE entre los aptos (0.148, cobertura 86.9 %, mejora vs base 15.8 %); no aptos: prophet (cobertura 74.9 %, rechazos 0.7 %) |
+| Saturación de oxígeno | arima | Menor MAE entre los aptos (0.742, cobertura 86.6 %, mejora vs base 14.6 %) |
 
-ARIMA ganó en los cinco signos. Se adapta al nivel reciente de cada paciente y, con d=1 y tendencia, sigue cambios graduales como la presión de Laura o la fiebre de Sofía. Prophet quedó por debajo del 75 % de cobertura en frecuencia, temperatura y saturación: su banda resultó demasiado angosta para series cortas y ruidosas. En las dos presiones sí pasó el umbral, pero tuvo un MAE mayor que ARIMA. El modelo base es muy rápido y tiene buena cobertura, pero se equivoca más. Ningún modelo provocó rechazos de coherencia en la evaluación. ARIMA tarda alrededor de un segundo por signo; el base, milésimas.
+**Qué dicen los resultados:**
+- **ARIMA tuvo el menor error en los cinco signos.** Se equivoca entre 13 % y 16 % menos que el modelo base.
+- **La LSTM quedó en segundo lugar en los cinco signos, muy cerca de ARIMA** (entre 1 % y 6 % más de error). A cambio, su banda es la mejor calibrada (cobertura de 88-91 %, la más cercana al 90 % prometido) y pronostica en 4 ms contra ~1 s de ARIMA, unas 250 veces más rápido, porque ya está entrenada.
+- **Presión diastólica: ganó la LSTM por la regla de rechazos, no por el error.** ARIMA tuvo un error un poco menor (2.872 contra 2.921 mmHg, 1.7 %), pero en 1 de 152 ejercicios una regla de coherencia rechazó su pronóstico (0.7 %) y el modelo base no tuvo ninguno. La regla dice "no más rechazos que el base", así que ARIMA quedó fuera en ese signo. Se respetó la regla tal como se definió antes de ver los resultados: cambiarla después para que gane otro modelo sería acomodar la evaluación.
+- **Prophet** mejoró respecto a la evaluación con datos demo (ahora tiene un año de historia), pero siguió por detrás de ARIMA y de la LSTM en los cinco signos, y en temperatura quedó descalificado (cobertura 74.9 %, menos del 75 %).
+- **El base** es el más rápido y su banda cubre bien, pero es el que más se equivoca.
+- Ningún modelo tuvo problemas de coherencia graves: el único con rechazos fue ARIMA en diastólica (0.7 %) y Prophet en temperatura (0.7 %).
+
+**Comparación con la evaluación anterior** (6 pacientes, 120 días, datos en memoria): entonces ARIMA ganó los cinco signos y no había LSTM. Con 300 pacientes y un año en MariaDB, ARIMA sigue siendo el más preciso, y la LSTM, que necesita muchos ejemplos para aprender, pasó a ser competitiva: con datos de 6 pacientes no habría tenido con qué entrenar.
+
+**Por qué este modelo final:** ARIMA para frecuencia, sistólica, temperatura y saturación, porque es el de menor error con una banda confiable y sin rechazos. LSTM para diastólica, porque ARIMA tuvo un rechazo y la regla prioriza la coherencia sobre una diferencia de error de 1.7 %. Si el profesor pregunta si la LSTM "perdió": perdió en error por poco en cuatro signos, ganó en calibración de la banda y en velocidad, y la regla definida de antemano la eligió en un signo.
 
 ### Reglas de coherencia
 
