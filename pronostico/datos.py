@@ -12,6 +12,7 @@ Este módulo NO detecta lecturas atípicas: eso lo hace el flujo de n8n (Jonatha
 Solo separa las filas que ya llegan marcadas con es_atipica = TRUE.
 """
 import os
+import threading
 from datetime import datetime
 
 import pandas as pd
@@ -50,19 +51,56 @@ def _conectar():
             user=os.environ["DB_USER"], password=os.environ["DB_PASSWORD"],
             database=os.environ.get("DB_NAME", "medicontrol"), cursorclass=pymysql.cursors.DictCursor,
             connect_timeout=5, read_timeout=10, write_timeout=10, charset="utf8mb4",
+            # autocommit: cada consulta ve los datos más recientes. Sin esto, una conexión
+            # reutilizada se queda con una "foto" vieja y no vería las mediciones nuevas.
+            autocommit=True,
         )
     except (pymysql.MySQLError, KeyError) as error:
         raise BaseNoDisponible(str(error)) from error
 
 
-def _consultar(sql, parametros=()):
+# Una conexión por hilo de trabajo, reutilizada entre peticiones. Abrir una conexión
+# cuesta ~130 ms (casi todo en preparar el cifrado TLS) y la consulta de la caché solo
+# 2 ms: sin reutilizar, ninguna respuesta desde la caché bajaría de 100 ms.
+_local = threading.local()
+
+
+def _conexion():
+    import pymysql
+    conexion = getattr(_local, "conexion", None)
+    if conexion is not None:
+        try:
+            conexion.ping(reconnect=False)   # ¿sigue viva? (MariaDB reiniciada, red caída)
+            return conexion
+        except pymysql.MySQLError:
+            _descartar()
+    _local.conexion = _conectar()
+    return _local.conexion
+
+
+def _descartar():
+    conexion = getattr(_local, "conexion", None)
+    _local.conexion = None
+    if conexion is not None:
+        try:
+            conexion.close()
+        except Exception:
+            pass
+
+
+def _ejecutar(sql, parametros=(), escritura=False):
     import pymysql
     try:
-        with _conectar() as conexion, conexion.cursor() as cursor:
+        with _conexion().cursor() as cursor:
             cursor.execute(sql, parametros)
-            return cursor.fetchall()
+            return cursor.lastrowid if escritura else cursor.fetchall()
     except pymysql.MySQLError as error:
+        _descartar()
         raise BaseNoDisponible(str(error)) from error
+
+
+def _consultar(sql, parametros=()):
+    return _ejecutar(sql, parametros)
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +156,25 @@ def cargar_mediciones(paciente_id=None):
     return _normalizar(tabla.copy())
 
 
+def huella(paciente_id):
+    """(número de mediciones, última medido_en, número de atípicas) de un paciente.
+
+    Es la llave de la caché. En MariaDB es una consulta ligera que resuelve el índice
+    (paciente_id, medido_en) sin traer las ~400 filas del paciente: así una respuesta
+    desde la caché no paga la lectura completa del historial.
+    """
+    _revisar_configuracion()
+    if origen_datos() == "mariadb":
+        fila = _consultar("SELECT COUNT(*) AS n, MAX(medido_en) AS ultima, COALESCE(SUM(es_atipica), 0) AS atipicas "
+                          "FROM signos_vitales WHERE paciente_id = %s", (int(paciente_id),))[0]
+        return int(fila["n"]), pd.Timestamp(fila["ultima"]) if fila["ultima"] else None, int(fila["atipicas"])
+    tabla = _tabla_demo()
+    tabla = tabla[tabla["paciente_id"] == int(paciente_id)]
+    if tabla.empty:
+        return 0, None, 0
+    return len(tabla), pd.Timestamp(tabla["medido_en"].max()), int(tabla["es_atipica"].sum())
+
+
 def listar_pacientes(medico=None):
     """[{id, nombre}]. Con `medico` (clave, por ejemplo 'rivera'), solo sus pacientes."""
     _revisar_configuracion()
@@ -151,16 +208,9 @@ def guardar_medicion(medicion):
     _revisar_configuracion()
     columnas = ["paciente_id", "medido_en", *config.LISTA_SIGNOS, "origen"]
     if origen_datos() == "mariadb":
-        import pymysql
-        try:
-            with _conectar() as conexion, conexion.cursor() as cursor:
-                cursor.execute(
-                    f"INSERT INTO signos_vitales ({', '.join(columnas)}) VALUES ({', '.join(['%s'] * len(columnas))})",
-                    tuple(medicion[c] for c in columnas))
-                conexion.commit()
-                return int(cursor.lastrowid)
-        except pymysql.MySQLError as error:
-            raise BaseNoDisponible(str(error)) from error
+        return int(_ejecutar(
+            f"INSERT INTO signos_vitales ({', '.join(columnas)}) VALUES ({', '.join(['%s'] * len(columnas))})",
+            tuple(medicion[c] for c in columnas), escritura=True))
     global _demo
     tabla = _tabla_demo()
     nueva = {c: medicion[c] for c in columnas}
