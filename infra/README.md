@@ -56,7 +56,7 @@ Sobre la computadora de Gerald (7.3 GB de RAM, Windows): con varios contenedores
 ## Lo que ya se probó (sin servidores reales)
 
 - `nginx -t` con NGINX 1.27: *syntax is ok* y *test is successful*.
-- Ruteo con un nodo simulado: cada ruta llega a su puerto (`/api/vitalwatch/analyze` se reescribe a `/webhook/vitalwatch-analyze`), `/ollama` y las rutas desconocidas responden 404, el 80 redirige con 301, la ruta de IA responde 429 desde la tercera petición seguida y las rutas clínicas no quedan en `access.log`.
+- Ruteo con un nodo simulado: cada ruta llega a su puerto (`/api/vitalwatch/analyze` se reescribe a `/webhook/vitalwatch-analyze`), `/ollama` y las rutas desconocidas responden 404, el 80 redirige con 301, la ruta de IA deja pasar 3 peticiones seguidas y a la cuarta responde 429 y las rutas clínicas no quedan en `access.log`.
 - Los 4 compose pasan `docker compose config`, y todos sus puertos quedan en la IP de la VPN. Sin variables se detienen con un mensaje claro.
 - La imagen del nodo de datos crea las 13 tablas, las 3 vistas, los triggers y los 5 usuarios sin montar nada del repositorio.
 - La imagen del frontend sirve la app, regresa `index.html` en rutas de la app y guarda en caché los archivos de `/assets`.

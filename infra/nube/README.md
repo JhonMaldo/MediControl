@@ -119,7 +119,7 @@ Después vuelve a poner el archivo completo:
 nginx -t && systemctl reload nginx   # nunca recargues sin "test is successful"
 ```
 
-Qué hace cada `location` está comentado en `nginx/medicontrol.conf`. Se probó con `nginx -t` (NGINX 1.27) y con un nodo simulado: cada ruta llega a su puerto, `/ollama` y las rutas desconocidas dan 404, el 80 redirige con 301, la ruta de IA responde 429 desde la tercera petición seguida y las rutas clínicas no aparecen en `access.log`.
+Qué hace cada `location` está comentado en `nginx/medicontrol.conf`. Se probó con `nginx -t` (NGINX 1.27) y con un nodo simulado: cada ruta llega a su puerto, `/ollama` y las rutas desconocidas dan 404, el 80 redirige con 301, la ruta de IA deja pasar 3 peticiones seguidas y a la cuarta responde 429 y las rutas clínicas no aparecen en `access.log`.
 
 ## 5. Comprobar
 
