@@ -32,6 +32,14 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 async def arranque(_app):
     if datos.origen_datos() == "sin_configurar":
         registro.warning("Falta DB_HOST: todas las rutas de datos responderán 503.")
+    # Redes LSTM de producción (modelos_entrenados/): se cargan una vez al arrancar
+    import modelos
+    for signo in config.LISTA_SIGNOS:
+        try:
+            red = modelos.red_produccion(signo)
+            registro.info("LSTM de %s cargada (entrenada hasta %s).", signo, red.corte)
+        except modelos.ErrorModelo as error:
+            registro.warning("LSTM de %s no disponible: %s Si se pide, se usará el modelo base.", signo, error)
     # Cargar las librerías ahora para que la primera petición no espere tanto
     from statsmodels.tsa.arima.model import ARIMA  # noqa: F401
     registro.info("API de pronóstico disponible (datos: %s).", datos.origen_datos())

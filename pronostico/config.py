@@ -9,6 +9,8 @@ CARPETA = Path(__file__).resolve().parent
 CARPETA_RESULTADOS = CARPETA / "resultados"
 RUTA_EVALUACION = CARPETA_RESULTADOS / "evaluacion.csv"
 RUTA_MODELO_ELEGIDO = CARPETA_RESULTADOS / "modelo_elegido.json"
+# Pesos de las redes LSTM de producción (los genera entrenar_lstm.py)
+CARPETA_MODELOS = CARPETA / "modelos_entrenados"
 
 # posible:    valores físicamente posibles. Lo que quede fuera es un error de
 #             captura y se descarta.
@@ -40,7 +42,7 @@ MIN_DIAS_CON_DATO = 14      # con menos no se pronostica (regla R0)
 # lo de hace un año aporta poco y con 365 días ARIMA pasaba de 2 s por signo.
 VENTANA_ENTRENAMIENTO_DIAS = 180
 
-MODELOS = ["base", "arima", "prophet"]
+MODELOS = ["base", "arima", "prophet", "lstm"]
 MODELO_POR_DEFECTO = "arima"  # si no existe resultados/modelo_elegido.json
 VENTANA_BASE = 3              # el modelo base promedia los últimos 3 valores
 

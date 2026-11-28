@@ -64,3 +64,15 @@ def recortar(serie, dias=None):
     if serie.empty:
         return serie
     return serie.loc[serie.index[-1] - pd.Timedelta(days=dias - 1):]
+
+
+def series_por_signo(mediciones):
+    """{signo: {paciente_id: serie diaria}} de todos los pacientes, con la misma limpieza
+    que usa el servicio (atípicas fuera, valores imposibles fuera, sin interpolar)."""
+    resultado = {signo: {} for signo in config.LISTA_SIGNOS}
+    for paciente_id, del_paciente in mediciones.groupby("paciente_id"):
+        for signo in config.LISTA_SIGNOS:
+            serie, _ = preparar(del_paciente, signo)
+            if not serie.empty:
+                resultado[signo][paciente_id] = serie
+    return resultado

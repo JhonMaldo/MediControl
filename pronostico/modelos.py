@@ -1,4 +1,4 @@
-"""Modelos de pronóstico: base, ARIMA y Prophet.
+"""Modelos de pronóstico: base, ARIMA, Prophet y LSTM (PyTorch).
 
 Los tres tienen la misma interfaz:
     modelo = crear_modelo("arima")
@@ -196,10 +196,64 @@ class ModeloProphet:
         return _tabla(fechas, pred["yhat"], pred["yhat_lower"], pred["yhat_upper"])
 
 
-_MODELOS = {"base": ModeloBase, "arima": ModeloArima, "prophet": ModeloProphet}
+class ModeloLSTM:
+    """Red LSTM global de PyTorch (ver lstm.py), ya entrenada con todos los pacientes.
+
+    `ajustar` no entrena: guarda la serie del paciente. `pronosticar` toma sus últimos
+    28 días, los normaliza con el nivel y la variación del propio paciente y corre la
+    red. Así encaja en la misma interfaz que los modelos que sí se ajustan por paciente.
+    La red de producción se carga de modelos_entrenados/lstm_<signo>.pt; en la
+    evaluación se le pasa la red entrenada para cada corte.
+    """
+
+    nombre = "lstm"
+
+    def __init__(self, nivel: float = config.NIVEL_CONFIANZA, signo: str | None = None, red=None):
+        self.nivel = nivel
+        self.signo = signo
+        self.red = red
+        self.descripcion = "LSTM global (PyTorch)"
+
+    def ajustar(self, serie: pd.Series) -> "ModeloLSTM":
+        self.serie = _validar_serie(serie, minimo=4)
+        signo = self.signo or serie.name
+        if self.red is None:
+            self.red = red_produccion(signo)
+        if self.red.signo != signo:
+            raise ErrorModelo(f"La red LSTM es de {self.red.signo}, no de {signo}.")
+        if abs(self.red.info.get("nivel", self.nivel) - self.nivel) > 1e-9:
+            raise ErrorModelo("La banda de la LSTM se calibró con otro nivel de confianza.")
+        self.descripcion = f"LSTM global (PyTorch), entrenada hasta {self.red.corte}"
+        return self
+
+    def pronosticar(self, h: int) -> pd.DataFrame:
+        try:
+            valor, inferior, superior = self.red.pronosticar(self.serie, h)
+        except ValueError as error:
+            raise ErrorModelo(str(error)) from error
+        return _tabla(_fechas_futuras(self.serie, h), valor, inferior, superior)
 
 
-def crear_modelo(nombre: str, nivel: float = config.NIVEL_CONFIANZA):
+_redes_produccion: dict = {}
+
+
+def red_produccion(signo: str):
+    """Red LSTM de producción de un signo (se lee del disco una sola vez)."""
+    if signo not in _redes_produccion:
+        import lstm
+        ruta = config.CARPETA_MODELOS / f"lstm_{signo}.pt"
+        if not ruta.exists():
+            raise ErrorModelo(f"No existe {ruta.name}: corre python entrenar_lstm.py.")
+        _redes_produccion[signo] = lstm.cargar(ruta)
+    return _redes_produccion[signo]
+
+
+_MODELOS = {"base": ModeloBase, "arima": ModeloArima, "prophet": ModeloProphet, "lstm": ModeloLSTM}
+
+
+def crear_modelo(nombre: str, nivel: float = config.NIVEL_CONFIANZA, signo: str | None = None, red=None):
     if nombre not in _MODELOS:
         raise ValueError(f"Modelo desconocido: {nombre}. Usa uno de {list(_MODELOS)}.")
+    if nombre == "lstm":
+        return ModeloLSTM(nivel=nivel, signo=signo, red=red)
     return _MODELOS[nombre](nivel=nivel)

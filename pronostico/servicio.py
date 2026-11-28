@@ -160,7 +160,7 @@ def _numero(valor):
 
 
 def _ajustar(nombre, serie, horizonte):
-    modelo = crear_modelo(nombre).ajustar(serie)
+    modelo = crear_modelo(nombre, signo=serie.name).ajustar(serie)
     return modelo, modelo.pronosticar(horizonte)
 
 
