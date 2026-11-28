@@ -65,7 +65,7 @@ def test_historial_insuficiente(cliente):
     "/api/pronostico/pacientes/1/signos/temperatura?horizonte=0",
     "/api/pronostico/pacientes/1/signos/temperatura?horizonte=31",
     "/api/pronostico/pacientes/1/signos/temperatura?horizonte=abc",
-    "/api/pronostico/pacientes/1/signos/temperatura?modelo=lstm",
+    "/api/pronostico/pacientes/1/signos/temperatura?modelo=xgboost",
     "/api/pronostico/pacientes/1?horizonte=-2",
 ])
 def test_parametros_invalidos_dan_400(cliente, ruta):

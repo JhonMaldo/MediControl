@@ -50,4 +50,4 @@ def test_la_banda_del_base_crece_con_el_horizonte():
 
 def test_modelo_desconocido():
     with pytest.raises(ValueError):
-        crear_modelo("lstm")
+        crear_modelo("xgboost")
