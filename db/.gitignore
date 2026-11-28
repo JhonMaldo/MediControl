@@ -1,0 +1,4 @@
+# Contraseñas reales, respaldos y datos generados: fuera de Git
+.env
+respaldos/
+seed/*.sql
