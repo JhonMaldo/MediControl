@@ -1,65 +1,190 @@
+# MediControl + VitalWatch completo en UNA máquina (equipo Nodo 0). Datos ficticios.
+#
+#   cp .env.example .env            # y cambia todas las contraseñas
+#   docker compose up -d --build
+#   docker compose exec ollama ollama pull nomic-embed-text
+#   docker compose exec ollama ollama pull llama3.2
+#   abre http://localhost  (o http://localhost:${HTTP_PORT} si cambiaste el puerto)
+#
+# Solo NGINX publica puerto (en 127.0.0.1). Excepción: el editor de n8n, para
+# importar y publicar el flujo. MariaDB, Ollama y las APIs no publican puertos: se
+# alcanzan entre sí por nombre de servicio en la red de Docker del proyecto.
+# El diseño distribuido (VPN, nube, Dokploy) queda en infra/ como diseño para producción.
+
+name: medicontrol
+
 services:
-  # Pronóstico de signos vitales (Gerald). Usa la MariaDB única del nodo de datos
-  # (db/compose.yaml) con el usuario `pronostico`; no inserta datos demo.
-  # Local: PRONOSTICO_DB_HOST=host.docker.internal y PRONOSTICO_DB_PORT=3307.
-  pronostico-signos:
-    build: ./pronostico
-    profiles: [pronostico]
-    ports:
-      - "127.0.0.1:${PRONOSTICO_API_PORT:-8092}:8080"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+  # --- Datos: MariaDB única (esquema de db/migraciones + datos ficticios) ---
+  mariadb:
+    build:
+      context: .
+      dockerfile: infra/nodos/datos/Dockerfile
+      args:
+        DATOS_DEMO: ${DATOS_DEMO:-1}
+    image: medicontrol-mariadb:11.4
+    restart: unless-stopped
     environment:
-      DB_HOST: ${PRONOSTICO_DB_HOST:-host.docker.internal}
-      DB_PORT: ${PRONOSTICO_DB_PORT:-3306}
+      MARIADB_DATABASE: medicontrol
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Falta MARIADB_ROOT_PASSWORD en .env}
+      # Las usa 900_usuarios_modulos.sh al crear la base por primera vez
+      DB_PASS_PRONOSTICO: ${DB_PASS_PRONOSTICO:?Falta DB_PASS_PRONOSTICO en .env}
+      DB_PASS_INASISTENCIA: ${DB_PASS_INASISTENCIA:?Falta DB_PASS_INASISTENCIA en .env}
+      DB_PASS_EXPEDIENTE: ${DB_PASS_EXPEDIENTE:?Falta DB_PASS_EXPEDIENTE en .env}
+      DB_PASS_AUTOMATIZACION: ${DB_PASS_AUTOMATIZACION:?Falta DB_PASS_AUTOMATIZACION en .env}
+      DB_PASS_RESPALDO: ${DB_PASS_RESPALDO:?Falta DB_PASS_RESPALDO en .env}
+      TZ: America/Mexico_City
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--skip-name-resolve"]
+    volumes:
+      - datos-mariadb:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  respaldo:
+    image: medicontrol-mariadb:11.4
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      MARIADB_DATABASE: medicontrol
+      DB_PASS_RESPALDO: ${DB_PASS_RESPALDO:?Falta DB_PASS_RESPALDO en .env}
+      RESPALDO_CADA_HORAS: ${RESPALDO_CADA_HORAS:-24}
+      TZ: America/Mexico_City
+    entrypoint: ["bash", "/respaldo.sh"]
+    volumes:
+      - respaldos:/respaldos
+
+  # --- Tarea 4: pronóstico de signos vitales (Gerald) ---
+  pronostico:
+    build: ./pronostico
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      DB_HOST: mariadb
+      DB_PORT: 3306
       DB_NAME: medicontrol
       DB_USER: pronostico
-      DB_PASSWORD: ${PRONOSTICO_DB_PASSWORD:-}
+      DB_PASSWORD: ${DB_PASS_PRONOSTICO:?Falta DB_PASS_PRONOSTICO en .env}
+      TZ: America/Mexico_City
+    healthcheck:
+      # La imagen no trae curl: se revisa con Python. Falla si no llega a MariaDB.
+      test: ["CMD", "python", "-c", "import json,urllib.request as u; d=json.load(u.urlopen('http://127.0.0.1:8080/api/pronostico/salud', timeout=4)); assert d['origen_datos']=='mariadb'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 
+  # --- Tarea 1: predicción de inasistencia con TensorFlow (Melanie) ---
+  inasistencia:
+    build: ./inasistencia
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      DB_HOST: mariadb
+      DB_NAME: medicontrol
+      DB_USER: inasistencia
+      DB_PASSWORD: ${DB_PASS_INASISTENCIA:?Falta DB_PASS_INASISTENCIA en .env}
+      SEED_DEMO: "0"                     # la base única ya trae las citas
+      TZ: America/Mexico_City
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 4).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s                 # entrena TensorFlow al arrancar
+
+  # --- Lecturas atípicas con n8n (Jonathan) ---
   n8n:
     image: docker.n8n.io/n8nio/n8n:2.0.0
+    restart: unless-stopped
     ports:
-      - "127.0.0.1:${N8N_HOST_PORT:-5678}:5678"
+      # Solo el editor, para importar y publicar el flujo. La app llega por NGINX.
+      - "127.0.0.1:${N8N_EDITOR_PORT:-5678}:5678"
     environment:
+      WEBHOOK_URL: http://localhost:${HTTP_PORT:-80}/
+      N8N_PROXY_HOPS: 1
+      N8N_DIAGNOSTICS_ENABLED: "false"   # sin telemetría hacia Internet
       EXECUTIONS_DATA_SAVE_ON_ERROR: none
       EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
       EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false"
+      GENERIC_TIMEZONE: America/Mexico_City
+      TZ: America/Mexico_City
     volumes:
       - n8n-data:/home/node/.n8n
       - ./n8n:/workflows:ro
-
-  citas-db:
-    image: mariadb:11.4
-    profiles: [inasistencia]
-    environment:
-      MARIADB_DATABASE: medicontrol
-      MARIADB_USER: medicontrol
-      MARIADB_PASSWORD: ${CITAS_DB_PASSWORD:-medicontrol-demo-local}
-      MARIADB_RANDOM_ROOT_PASSWORD: "1"
-    volumes:
-      - citas-data:/var/lib/mysql
-      - ./inasistencia/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro,Z
     healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 
-  prediccion-citas:
-    build: ./inasistencia
-    profiles: [inasistencia]
-    depends_on:
-      citas-db:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:${CITAS_API_PORT:-8091}:8080"
+  # --- Ollama para el RAG (Fabrizio) y el resumen (Daniel) ---
+  ollama:
+    image: ollama/ollama:0.40.17
+    restart: unless-stopped
+    # Sin `ports`: solo NGINX lo alcanza (ruta temporal /ollama) por la red de Docker
     environment:
-      DB_HOST: citas-db
-      DB_NAME: medicontrol
-      DB_USER: medicontrol
-      DB_PASSWORD: ${CITAS_DB_PASSWORD:-medicontrol-demo-local}
-      SEED_DEMO: ${CITAS_SEED_DEMO:-1}
+      OLLAMA_MAX_LOADED_MODELS: "1"      # un modelo en memoria a la vez (poca RAM)
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: 10m
+      OLLAMA_CONTEXT_LENGTH: "2048"
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # --- Frontend compilado (React + Vite) ---
+  frontend:
+    build:
+      context: .
+      dockerfile: infra/frontend/Dockerfile
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # --- NGINX: la única puerta de entrada ---
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-80}:80"
+    volumes:
+      - ./infra/local/nginx/medicontrol.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./infra/nube/nginx/limites.conf:/etc/nginx/conf.d/medicontrol-limites.conf:ro
+    depends_on:
+      frontend:
+        condition: service_healthy
+      pronostico:
+        condition: service_healthy
+      inasistencia:
+        condition: service_healthy
+      n8n:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
 volumes:
+  datos-mariadb:
+  respaldos:
   n8n-data:
-  citas-data:
+  ollama:
