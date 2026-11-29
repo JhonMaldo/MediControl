@@ -11,6 +11,10 @@ const proxy = {
   '/api/pronostico': {
     target: process.env.PRONOSTICO_API_ORIGIN || 'http://127.0.0.1:8092',
   },
+  '/ollama': {
+    target: process.env.OLLAMA_ORIGIN || 'http://127.0.0.1:11434',
+    rewrite: path => path.replace(/^\/ollama/, ''),
+  },
 };
 
 export default defineConfig({
