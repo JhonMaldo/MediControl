@@ -1,0 +1,57 @@
+# Nodo de datos: MariaDB única de MediControl + VitalWatch y su respaldo diario.
+#
+# Variables (en Dokploy: pestaña Environment; fuera de Dokploy: archivo .env junto a
+# este compose). Ver .env.example. Docker se salta UFW: por eso el 3306 se publica
+# SOLO en la IP de la VPN del nodo, nunca en 0.0.0.0.
+#
+# Desde la raíz del repositorio, sin Dokploy:
+#   docker compose -f infra/nodos/datos/compose.yaml --env-file infra/nodos/datos/.env up -d --build
+
+name: medicontrol-datos
+
+services:
+  mariadb:
+    build:
+      context: ../../..
+      dockerfile: infra/nodos/datos/Dockerfile
+    image: medicontrol-mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: medicontrol
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Falta MARIADB_ROOT_PASSWORD}
+      # Las usa 900_usuarios_modulos.sh al crear la base por primera vez
+      DB_PASS_PRONOSTICO: ${DB_PASS_PRONOSTICO:?Falta DB_PASS_PRONOSTICO}
+      DB_PASS_INASISTENCIA: ${DB_PASS_INASISTENCIA:?Falta DB_PASS_INASISTENCIA}
+      DB_PASS_EXPEDIENTE: ${DB_PASS_EXPEDIENTE:?Falta DB_PASS_EXPEDIENTE}
+      DB_PASS_AUTOMATIZACION: ${DB_PASS_AUTOMATIZACION:?Falta DB_PASS_AUTOMATIZACION}
+      DB_PASS_RESPALDO: ${DB_PASS_RESPALDO:?Falta DB_PASS_RESPALDO}
+      TZ: America/Mexico_City
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--skip-name-resolve"]
+    ports:
+      - "${VPN_IP:?Falta VPN_IP (tailscale ip -4 de este nodo)}:3306:3306"
+    volumes:
+      - datos-mariadb:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  respaldo:
+    image: medicontrol-mariadb:11.4
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      MARIADB_DATABASE: medicontrol
+      DB_PASS_RESPALDO: ${DB_PASS_RESPALDO:?Falta DB_PASS_RESPALDO}
+      RESPALDO_CADA_HORAS: ${RESPALDO_CADA_HORAS:-24}
+      TZ: America/Mexico_City
+    entrypoint: ["bash", "/respaldo.sh"]
+    volumes:
+      - respaldos:/respaldos
+
+volumes:
+  datos-mariadb:
+  respaldos:
