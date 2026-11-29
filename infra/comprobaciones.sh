@@ -1,7 +1,9 @@
 #!/bin/bash
 # Comprobaciones de la red de MediControl + VitalWatch (adaptadas de la guía de Pulso).
 #
-# Uso (en Linux, con bash y curl):
+# Uso:
+#   bash infra/comprobaciones.sh --local         # entrega: todo en una máquina con docker compose
+# Diseño distribuido (en Linux, con bash y curl):
 #   bash infra/comprobaciones.sh                 # usa infra/inventario.env
 #   INVENTARIO=/ruta/inventario.env bash infra/comprobaciones.sh
 #
@@ -13,6 +15,76 @@
 set -u
 
 aqui="$(cd "$(dirname "$0")" && pwd)"
+
+# ---------------------------------------------------------------------------
+# Modo local (entrega): todo en una máquina con docker compose
+#   bash infra/comprobaciones.sh --local
+# Imprime usuario@hostname y el estado de los contenedores (en lugar de la IP de la VPN).
+# ---------------------------------------------------------------------------
+if [ "${1:-}" = "--local" ]; then
+  cd "$aqui/.." || exit 2
+  HTTP_PORT="$(grep -E '^HTTP_PORT=' .env 2>/dev/null | cut -d= -f2)"; HTTP_PORT="${HTTP_PORT:-80}"
+  base="http://localhost:${HTTP_PORT}"
+  ok=0; fallas=0
+  bien() { ok=$((ok + 1)); printf '%-4s %-60s \033[32mOK\033[0m %s\n' "$1" "$2" "${3:-}"; }
+  mal() { fallas=$((fallas + 1)); printf '%-4s %-60s \033[31mFALLA\033[0m %s\n' "$1" "$2" "${3:-}"; }
+
+  echo "=================================================================="
+  echo " MediControl · comprobaciones en local (docker compose)"
+  echo " Equipo:  $(whoami)@$(hostname)"
+  echo " Fecha:   $(date '+%Y-%m-%d %H:%M:%S %Z')"
+  echo " Docker:  $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo 'no responde')"
+  echo " App:     ${base}"
+  echo "=================================================================="
+  echo " Contenedores:"
+  docker compose ps --format '   {{.Service}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null | column -t -s $'\t' 2>/dev/null \
+    || docker compose ps --format '   {{.Service}}  {{.Status}}  {{.Ports}}'
+  echo "------------------------------------------------------------------"
+
+  # L1. Cada servicio arriba (y healthy si tiene healthcheck)
+  for s in mariadb respaldo pronostico inasistencia n8n ollama frontend nginx; do
+    estado="$(docker compose ps "$s" --format '{{.Status}}' 2>/dev/null)"
+    if [[ "$estado" == Up* ]] && [[ "$estado" != *unhealthy* ]] && [[ "$estado" != *starting* ]]; then bien L1 "Servicio $s" "$estado"
+    else mal L1 "Servicio $s" "${estado:-no existe}"; fi
+  done
+
+  # L2. Solo NGINX y el editor de n8n publican puerto, y solo en 127.0.0.1
+  publicados="$(docker compose ps --format '{{.Service}} {{.Ports}}' 2>/dev/null | grep -- '->')"
+  ajenos="$(echo "$publicados" | grep -vE '^(nginx|n8n) ' | grep -v '^$')"
+  abiertos="$(echo "$publicados" | grep -E '0\.0\.0\.0:|\[::\]:')"
+  [ -z "$ajenos" ] && bien L2 "Solo nginx y n8n publican puerto" || mal L2 "Solo nginx y n8n publican puerto" "$ajenos"
+  [ -z "$abiertos" ] && bien L2 "Puertos publicados solo en 127.0.0.1" || mal L2 "Puertos publicados solo en 127.0.0.1" "$abiertos"
+  [ -z "$(docker compose port mariadb 3306 2>/dev/null | grep -v '^:0$\|invalid')" ] && bien L2 "MariaDB sin puerto fuera de Docker" || mal L2 "MariaDB sin puerto fuera de Docker"
+  [ -z "$(docker compose port ollama 11434 2>/dev/null | grep -v '^:0$\|invalid')" ] && bien L2 "Ollama sin puerto fuera de Docker" || mal L2 "Ollama sin puerto fuera de Docker"
+
+  # L3. Configuración de NGINX
+  docker compose exec -T nginx nginx -t >/dev/null 2>&1 && bien L3 "nginx -t dentro del contenedor" || mal L3 "nginx -t dentro del contenedor"
+
+  # L4. Cada ruta por NGINX
+  codigo="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$base/")"
+  [ "$codigo" = 200 ] && bien L4 "GET / (frontend)" "HTTP $codigo" || mal L4 "GET / (frontend)" "HTTP $codigo"
+  r="$(curl -s -m 15 "$base/api/pronostico/salud")"
+  [[ "$r" == *'"origen_datos":"mariadb"'* ]] && bien L4 "Pronóstico: origen_datos = mariadb" || mal L4 "Pronóstico: origen_datos = mariadb" "${r:-sin respuesta}"
+  codigo="$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$base/api/inasistencia?fecha=2026-11-20")"
+  [ "$codigo" = 200 ] && bien L4 "Inasistencia: agenda del 20/11" "HTTP $codigo" || mal L4 "Inasistencia: agenda del 20/11" "HTTP $codigo"
+  r="$(curl -s -m 20 -X POST "$base/api/vitalwatch/analyze" -H 'Content-Type: application/json' -d '{"pulse":105,"history":[74,79,72,76]}')"
+  [[ "$r" == *'"status":"atypical"'* ]] && bien L4 "n8n: 105 lpm es atípica" || mal L4 "n8n: 105 lpm es atípica" "$(echo "$r" | head -c 90) (¿flujo publicado?)"
+  codigo="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$base/ollama/api/version")"
+  [ "$codigo" = 200 ] && bien L4 "Ollama por la ruta temporal /ollama/" "HTTP $codigo" || mal L4 "Ollama por la ruta temporal /ollama/" "HTTP $codigo"
+  codigo="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$base/api/no-existe")"
+  [ "$codigo" = 404 ] && bien L4 "Rutas de API desconocidas: 404" || mal L4 "Rutas de API desconocidas: 404" "HTTP $codigo"
+
+  # L5. Modelos de Ollama descargados
+  modelos="$(docker compose exec -T ollama ollama list 2>/dev/null)"
+  for m in nomic-embed-text llama3.2; do
+    echo "$modelos" | grep -q "^$m" && bien L5 "Modelo $m en el contenedor" || mal L5 "Modelo $m en el contenedor" "docker compose exec ollama ollama pull $m"
+  done
+
+  echo "------------------------------------------------------------------"
+  echo " Resultado: ${ok} OK · ${fallas} FALLA"
+  [ "$fallas" -eq 0 ]
+  exit $?
+fi
 inventario="${INVENTARIO:-$aqui/inventario.env}"
 if [ ! -f "$inventario" ]; then
   echo "No existe $inventario (copia infra/inventario.env.example y llénalo)." >&2
