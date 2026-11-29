@@ -11,6 +11,67 @@ npm run dev
 
 Abre la dirección local que muestra Vite. Para generar la compilación estática, ejecuta `npm run build`.
 
+## Ejecutar todo en local
+
+Todo el proyecto en **una sola máquina** con Docker Compose: MariaDB, respaldo, pronóstico (Gerald), inasistencia (Melanie), n8n (Jonathan), Ollama para el RAG (Fabrizio) y el resumen (Daniel), el frontend compilado y NGINX como única puerta de entrada. Datos ficticios.
+
+**Requisitos:** Docker Desktop (o Docker Engine con Compose v2), unos 25 GB libres en disco (imágenes y modelos; solo la imagen de Ollama pesa 8.5 GB) y al menos 5 GB de RAM para Docker. La primera construcción tarda unos 20 minutos.
+
+**Pasos:**
+
+1. Crea el archivo de contraseñas. `.env` no se sube a Git:
+   ```bash
+   cp .env.example .env
+   ```
+   Cambia todas las contraseñas (por ejemplo con `openssl rand -base64 24`). Revisa los puertos:
+   - `HTTP_PORT`: puerto de la app en `127.0.0.1`. Por defecto 80; cámbialo si está ocupado (por ejemplo, por el Apache de XAMPP).
+   - `N8N_EDITOR_PORT`: editor de n8n. En Windows con Hyper-V el 5678 suele estar reservado; compruébalo con `netsh interface ipv4 show excludedportrange protocol=tcp` y usa otro (por ejemplo 5990).
+   - **En la computadora de Gerald** se usa `HTTP_PORT=80` (estaba libre) y `N8N_EDITOR_PORT=5990`, porque Windows reserva el rango 5635-5734.
+2. Construye y levanta todo:
+   ```bash
+   docker compose up -d --build
+   docker compose ps          # espera a que todos digan (healthy); inasistencia tarda ~2 min porque entrena
+   ```
+   La base se crea sola con el esquema único y los datos históricos ficticios (300 pacientes, un año). Para usar datos reales: `DATOS_DEMO=0` en `.env` antes del primer arranque.
+3. Descarga los modelos de Ollama (una sola vez, ~2.3 GB):
+   ```bash
+   docker compose exec ollama ollama pull nomic-embed-text
+   docker compose exec ollama ollama pull llama3.2
+   ```
+4. Importa y publica el flujo de n8n (una sola vez):
+   1. Abre `http://127.0.0.1:<N8N_EDITOR_PORT>` y crea la cuenta local del editor (sin marcar la casilla de novedades).
+   2. Crea un flujo nuevo, abre el menú **…** de arriba a la derecha y elige **Import from File…** → `n8n/vitalwatch-anomalias.json`.
+   3. Pulsa **Save** y después **Publish** (confirma en el diálogo).
+
+   Por línea de comandos no funciona: n8n 2.0 rechaza el JSON del repositorio porque le falta `versionId`.
+5. Abre **http://localhost** (o `http://localhost:<HTTP_PORT>`).
+
+**Qué hay detrás de NGINX** (`infra/local/nginx/medicontrol.conf`):
+
+| Ruta | Servicio | Módulo |
+|---|---|---|
+| `/` | `frontend:80` | App React compilada |
+| `/api/pronostico/` | `pronostico:8080` | Pronóstico de signos vitales (Gerald) |
+| `/api/inasistencia` | `inasistencia:8080` | Predicción de inasistencia (Melanie) |
+| `/api/vitalwatch/analyze` | `n8n:5678/webhook/vitalwatch-analyze` | Lecturas atípicas (Jonathan) |
+| `/ollama/` | `ollama:11434` | **Temporal**: el RAG y el resumen llaman a Ollama desde el navegador; se quitará cuando tengan backend |
+
+Solo se publican dos puertos, ambos en `127.0.0.1`: el de NGINX y el del editor de n8n. MariaDB, Ollama y las APIs no publican ninguno: se alcanzan por nombre de servicio dentro de la red de Docker. Cada módulo entra a MariaDB con su propio usuario y permisos mínimos (`db/README.md`).
+
+**Comprobar y apagar:**
+
+```bash
+bash infra/comprobaciones.sh --local   # imprime usuario@hostname, el estado de los contenedores y prueba cada ruta
+docker compose stop                    # apagar sin borrar nada
+docker compose down -v                 # borrar contenedores Y datos (base, modelos y n8n)
+```
+
+**Limitación conocida: el RAG y el resumen en computadoras sin GPU.** Ollama corre en el procesador dentro de Docker. En la computadora de Gerald (4.3 GB de RAM para Docker), `llama3.2` tardó 221 s solo en cargar y la respuesta no llegó dentro de los 300 s que espera NGINX, así que la app muestra "Ollama no está disponible". Con la GPU de esa misma computadora (Ollama para Windows) respondía en segundos, pero Docker Desktop se congela al pedir la GPU para un contenedor, incluso uno de prueba sin Ollama. En una computadora con más RAM o con GPU NVIDIA disponible para Docker, el RAG y el resumen funcionan por la misma ruta `/ollama/`.
+
+El diseño para producción (VPN, servidor en la nube, Dokploy y nodos separados) sigue en `infra/` y en `docs/manual/arquitectura.md`.
+
+Las secciones de cada módulo más abajo describen además cómo se probaba cada rama por separado (perfiles de Compose y puertos 8091, 8092 o 5678 que ya no existen en el compose integrado). Para la entrega, usa esta sección.
+
 ## Recorrido de demostración
 
 En la pantalla de inicio de sesión, selecciona un perfil y pulsa **Iniciar sesión**. Puedes cambiar de perfil desde la barra superior.
@@ -34,17 +95,9 @@ Un modelo local de series de tiempo analiza el historial de cada paciente (frecu
 2. **Proceso:** la API lee el historial del paciente en MariaDB, arma la serie diaria, entrena el modelo elegido con los últimos 180 días y verifica el resultado con las reglas R0-R6.
 3. **Salida:** el panel **Tendencia de signos vitales** (en VitalWatch, fijo en Andrea López, y en **Médico → Expediente → Signos**, con los pacientes de la Dra. Rivera) se vuelve a pedir solo y muestra la nueva medición, la proyección, el modelo usado y la latencia. Si la API no responde, la medición queda en el navegador con el botón **Reintentar envío**.
 
-**Levantarlo:**
+**Levantarlo:** forma parte de `docker compose up -d --build` (ver **Ejecutar todo en local**). La API no publica puerto: se usa por NGINX en `http://localhost/api/pronostico/`, entra a MariaDB con el usuario `pronostico` y carga las 5 redes LSTM al arrancar (`docker compose logs pronostico`).
 
-1. Levanta la base única y carga los datos (ver `db/README.md`).
-2. En un archivo `.env` en la raíz pon la contraseña del usuario `pronostico` y dónde está la base:
-   ```bash
-   PRONOSTICO_DB_PASSWORD=la-de-db/.env
-   PRONOSTICO_DB_HOST=host.docker.internal   # en la red del proyecto: la IP de la VPN del nodo de datos
-   PRONOSTICO_DB_PORT=3307                   # 3306 en el nodo de datos real
-   ```
-3. Ejecuta `docker compose --profile pronostico up -d --build pronostico-signos` y revisa `docker compose logs -f pronostico-signos` hasta ver `API de pronóstico disponible (datos: mariadb)`.
-4. Ejecuta `npx vite --host 127.0.0.1 --port 5400` (en esta computadora Windows reserva el 5173). Vite reenvía `/api/pronostico` a `http://127.0.0.1:8092`; si la API está en otra dirección, usa `PRONOSTICO_API_ORIGIN`.
+Para desarrollar el frontend con Vite contra la API, levanta la base de `db/compose.yaml` (puerto 3307) y la API sin Docker como se indica abajo; Vite reenvía `/api/pronostico` a `http://127.0.0.1:8092` (o a `PRONOSTICO_API_ORIGIN`).
 
 **Sin Docker** (la API en Python, contra la misma base):
 
@@ -87,10 +140,10 @@ Metas por signo y petición: **menos de 2 s sin caché y menos de 100 ms con cac
 Con los modelos elegidos (ARIMA en cuatro signos y LSTM en diastólica, que pronostica en 4 ms), la medición repetida da p95 de 1.35 s sin caché y 10.5 ms con caché. Para llegar ahí se hicieron dos cambios medidos. (1) Abrir una conexión a MariaDB costaba ~130 ms, casi todo en preparar el cifrado TLS, y la consulta de la caché solo 2 ms: ahora cada hilo de la API reutiliza su conexión (con `autocommit`, para ver siempre las mediciones nuevas). (2) Con un año completo ARIMA pasaba de 2 s; los modelos se entrenan con los últimos 180 días, suficiente para proyectar una o dos semanas. La primera petición después de arrancar la API tarda más porque carga las librerías.
 
 ```bash
-curl -f http://127.0.0.1:8092/api/pronostico/salud
-curl -f http://127.0.0.1:8092/api/pronostico/pacientes
-curl -f 'http://127.0.0.1:8092/api/pronostico/pacientes/4/signos/temperatura?horizonte=3'
-curl -f 'http://127.0.0.1:8092/api/pronostico/pacientes/2?horizonte=7'
+curl -f http://localhost/api/pronostico/salud
+curl -f 'http://localhost/api/pronostico/pacientes?medico=rivera'
+curl -f 'http://localhost/api/pronostico/pacientes/4/signos/temperatura?horizonte=3'
+curl -f 'http://localhost/api/pronostico/pacientes/2?horizonte=7'
 ```
 
 Respuesta real de la tercera consulta contra la MariaDB única (Sofía Pérez, temperatura), pedida por segunda vez, por eso `desde_cache` es `true`. Aquí solo se muestran los últimos 3 días del historial; la API devuelve los 365. `segundos_calculo` cambia en cada ejecución:
@@ -219,7 +272,7 @@ El esquema está en `db/migraciones/` y los datos se cargan en la MariaDB única
 
 ### Seguridad y limitaciones
 
-- El prototipo no tiene autenticación. Por eso el puerto 8092 solo se publica en `127.0.0.1` (o, en la red del proyecto, en la IP de la VPN). En producción, esta API debe ir detrás del backend, que valida la sesión y el rol. El backend también debe garantizar que un paciente solo consulte su propio historial.
+- El prototipo no tiene autenticación. Por eso la API no publica puerto: solo se alcanza a través de NGINX (en producción, por la VPN). En producción, esta API debe ir detrás del backend, que valida la sesión y el rol. El backend también debe garantizar que un paciente solo consulte su propio historial.
 - El horizonte útil es corto. Más allá de unos días, la banda se ensancha y la proyección tiende al nivel reciente.
 - El modelo no anticipa cambios que todavía no empiezan. Solo prolonga lo que ya se ve en el historial.
 - La primera petición de cada combinación tarda más: alrededor de 1 segundo por signo con ARIMA, unos 2 con Prophet y unos 4 para los 5 signos de un paciente. Las siguientes salen de la caché.
