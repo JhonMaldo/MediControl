@@ -41,7 +41,7 @@ GitHub atribuye un commit a una cuenta solo si el **correo del commit** está ag
 
 | Usuario | Módulo | Puede |
 |---|---|---|
-| `inasistencia` | Melanie | Leer `pacientes`, `citas` y `v_asistencia_paciente`; cambiar **solo** `citas.confirmacion` |
+| `inasistencia` | Melanie | Leer `pacientes`, `citas` y `v_asistencia_paciente`; cambiar **solo** `citas.confirmacion`; `ALTER` solo en `citas` (temporal, ver su sección) |
 | `expediente` | Fabrizio y Daniel | **Solo leer** `pacientes`, `v_pacientes_medico`, `antecedentes`, `alergias`, `medicamentos`, `laboratorios`, `consultas_previas`, `valoraciones`, `notas_soap` y `signos_vitales` |
 | `automatizacion` | Jonathan | Leer `pacientes` y `signos_vitales`; cambiar **solo** `signos_vitales.es_atipica`; leer e insertar en `alertas` y cambiar `enviada_en` y `canal` |
 | `pronostico` | Gerald | Leer `pacientes`, `v_pacientes_medico` y `signos_vitales`; insertar en `signos_vitales` |
@@ -53,11 +53,11 @@ GitHub atribuye un commit a una cuenta solo si el **correo del commit** está ag
 ## Melanie Montes García · Predicción de inasistencia (TensorFlow) · SCRUM
 
 1. **Que sus commits cuenten:** agregar `melanie-montes09@outlook.com` a su cuenta de GitHub (*Settings* → *Emails*) y verificarlo, o cambiar `git config user.email` al correo de su cuenta para los próximos commits. El primer commit (`Codex <codex@local>`), que trae casi todo el módulo, **no cuenta como suyo** en ningún caso: conviene que los siguientes cambios, desde su cuenta, sean sustanciales (conexión a la base única, evaluación, evidencias).
-2. **Quitar el `ALTER TABLE` del arranque** (`inasistencia/app.py`, función `prepare()`):
+2. **Quitar el ALTER TABLE de inasistencia/app.py en un commit propio; después se retira el permiso ALTER.** La línea es:
    ```python
    cursor.execute("""ALTER TABLE citas ADD COLUMN IF NOT EXISTS confirmacion ...""")
    ```
-   En la base única la columna ya existe y el usuario `inasistencia` no tiene permiso `ALTER`. **Probado:** con ese usuario la línea falla con `ERROR 1142: ALTER command denied` aunque la columna exista, y la API no arrancaría.
+   En la base única la columna ya existe. Con permisos mínimos, el usuario `inasistencia` fallaba con `ERROR 1142: ALTER command denied` (probado) y la API no arrancaba. Para que funcione hoy sin tocar su código, `db/migraciones/900_usuarios_modulos.sh` le da `ALTER` **solo sobre `citas`**, marcado como temporal. Cuando ella quite la línea, se borra ese `GRANT`. Su ruta de confirmación (`SELECT … FOR UPDATE` + `UPDATE`) ya funciona con sus permisos normales (probado con su usuario).
 3. **Apuntar a la MariaDB única:** `DB_HOST` = IP de la VPN del nodo de datos, `DB_USER=inasistencia`, `DB_NAME=medicontrol`, y arrancar con **`CITAS_SEED_DEMO=0`** (su API lo recibe como `SEED_DEMO=0`). Ya está así en `infra/nodos/automatizacion/compose.yaml`. Sus servicios `citas-db` y `prediccion-citas` del `compose.yaml` de la raíz dejan de hacer falta.
 4. **Su tabla `citas` se conserva igual**, incluida `confirmacion`. Se agregaron `medico_id` (opcional) y una llave foránea hacia `pacientes`. **Probado:** su consulta de variables (`FEATURE_QUERY`, agenda del 20 de noviembre) funciona sin cambios con el usuario `inasistencia`.
 5. **Volver a entrenar y reportar el AUC** con los datos de la base única: 3,915 citas de 300 pacientes en un año (2,289 asistencias, 1,200 inasistencias y 313 cancelaciones), contra 960 de 6 pacientes en su demo.
