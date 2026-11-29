@@ -1,8 +1,79 @@
 # Arquitectura de MediControl + VitalWatch
 
+El proyecto se entrega **en una sola máquina con Docker Compose**, con NGINX como única puerta de entrada (sección 1). El diseño distribuido con VPN, servidor en la nube y Dokploy se conserva como **diseño para producción** (sección 2). Datos ficticios.
+
+## 1. Arquitectura local (entrega)
+
+Un solo `docker compose up -d --build` levanta los 8 servicios en una red de Docker. Se hablan por **nombre de servicio** (`mariadb`, `ollama`…). Desde fuera de Docker solo se alcanzan dos puertos, ambos en `127.0.0.1`: el de NGINX y el del editor de n8n.
+
+```mermaid
+flowchart LR
+  subgraph pc["PC con Docker Desktop"]
+    navegador["Navegador<br/>localhost:80"]
+    editor["Navegador<br/>editor de n8n :5990"]
+    subgraph red["Red del compose"]
+      nginx["nginx :80<br/>única puerta de entrada<br/>127.0.0.1:80"]
+      frontend["frontend :80<br/>React compilado"]
+      pronostico["pronostico :8080<br/>ARIMA + LSTM PyTorch"]
+      inasistencia["inasistencia :8080<br/>TensorFlow"]
+      n8n["n8n :5678<br/>lecturas atípicas"]
+      ollama["ollama :11434<br/>nomic-embed-text · llama3.2"]
+      mariadb[("mariadb :3306<br/>base única")]
+      respaldo["respaldo<br/>mariadb-dump"]
+    end
+  end
+
+  navegador -- "HTTP 127.0.0.1:80" --> nginx
+  editor -- "127.0.0.1:5990" --> n8n
+  nginx -- "/" --> frontend
+  nginx -- "/api/pronostico/" --> pronostico
+  nginx -- "/api/inasistencia" --> inasistencia
+  nginx -- "/api/vitalwatch/analyze" --> n8n
+  nginx -. "/ollama/ (temporal)" .-> ollama
+  pronostico -- "usuario pronostico" --> mariadb
+  inasistencia -- "usuario inasistencia" --> mariadb
+  respaldo -- "usuario respaldo" --> mariadb
+```
+
+**Cómo leerlo:** la línea punteada es la ruta temporal `/ollama/`: hoy el RAG y el resumen llaman a Ollama desde el navegador; cuando tengan backend, ese backend irá entre NGINX y Ollama, y leerá el expediente de MariaDB con el usuario `expediente`. n8n todavía no usa MariaDB (recibe el historial desde el navegador).
+
+### Servicios y puertos en local
+
+| Servicio | Dentro de Docker | Fuera de Docker | Usuario de MariaDB | Responsable |
+|---|---|---|---|---|
+| `nginx` | `:80` | **`127.0.0.1:${HTTP_PORT}`** (80 en la computadora de Gerald) | — | Equipo |
+| `frontend` | `frontend:80` | — | — | Equipo |
+| `pronostico` | `pronostico:8080` | — | `pronostico` | Gerald |
+| `inasistencia` | `inasistencia:8080` | — | `inasistencia` | Melanie |
+| `n8n` | `n8n:5678` | **`127.0.0.1:${N8N_EDITOR_PORT}`**, solo el editor (5990 en la computadora de Gerald: Windows reserva 5635-5734 para Hyper-V) | — (pendiente: `automatizacion`) | Jonathan |
+| `ollama` | `ollama:11434` | — | — | Fabrizio y Daniel |
+| `mariadb` | `mariadb:3306` | — | root solo para administrar | Gerald (esquema) |
+| `respaldo` | — | — | `respaldo` | Gerald |
+
+NGINX resuelve los nombres de servicio en cada petición (DNS interno de Docker), así que si un servicio está apagado solo falla su ruta (502) y el resto de la app sigue funcionando.
+
+### Recorrido de una petición en local: guardar una medición y ver su pronóstico
+
+| # | De → a | Dirección | Qué pasa |
+|---|---|---|---|
+| 1 | Navegador → NGINX | `POST http://localhost/api/pronostico/mediciones` | Límite de 60 por minuto; la ruta no se registra en el log |
+| 2 | NGINX → pronóstico | `pronostico:8080` (red de Docker) | Valida tipos, paciente, fecha, rangos y presión; 422 en español si algo falla |
+| 3 | Pronóstico → MariaDB | `mariadb:3306`, usuario `pronostico` | `INSERT` en `signos_vitales`; el trigger llena el nombre |
+| 4 | Navegador → NGINX → pronóstico | `GET /api/pronostico/pacientes/1/signos/…` | El panel se vuelve a pedir solo |
+| 5 | Pronóstico → MariaDB | `mariadb:3306` | Consulta ligera de la caché y, si cambió, el historial del paciente (índice `historial`) |
+| 6 | Pronóstico → navegador | mismo camino | Proyección, banda del 90 %, advertencias, modelo y latencia (`desde_cache`) |
+
+En la prueba del 28 de noviembre de 2026 en la computadora de Gerald: la medición se guardó y el pronóstico se recalculó en 0.78 s; la lectura de 105 lpm también pasó por n8n (`/api/vitalwatch/analyze`) y apareció como atípica.
+
+**Limitación en esta computadora:** el RAG y el resumen no responden a tiempo. Ollama corre en el procesador dentro de Docker: `llama3.2` tardó 221 s solo en cargar y la respuesta superó los 300 s que espera NGINX (504). Docker Desktop se congela al pedir la GPU para un contenedor, así que no se pudo usar la NVIDIA RTX 4050 como lo hacía Ollama para Windows.
+
+## 2. Diseño para producción (distribuido)
+
+Lo que sigue es el diseño original con VPN, servidor en la nube, Dokploy y nodos separados (`infra/`). No se usa en la entrega local, pero se conserva como referencia para un despliegue real.
+
 Tres zonas: **Internet**, el **servidor en la nube** (la única IP pública) y los **nodos del equipo**, unidos por una VPN WireGuard que coordina Headscale. Las IP de la VPN son las de la distribución propuesta en `infra/README.md`; se confirman con `infra/inventario.env`. Datos ficticios.
 
-## Diagrama
+### Diagrama
 
 ```mermaid
 flowchart LR
@@ -62,7 +133,7 @@ flowchart LR
 
 **Cómo leerlo:** "Nodo auto." es el nodo de automatización. Las flechas sólidas son el camino de una petición; las punteadas, el control (VPN y despliegues). Solo NGINX y Headscale reciben tráfico de Internet. Cada nodo publica sus puertos únicamente en su IP de la VPN, y Ollama no publica ninguno: solo lo alcanzan los backends de su misma red de Docker.
 
-## Servicios y puertos
+### Servicios y puertos
 
 | Servicio | Nodo | IP:puerto | Quién lo alcanza | Responsable |
 |---|---|---|---|---|
@@ -78,9 +149,9 @@ flowchart LR
 | n8n | Automatización | 100.64.0.5:5678 | NGINX (solo el webhook) y la VPN (editor) | Jonathan |
 | API inasistencia | Automatización | 100.64.0.5:8091 | NGINX por la VPN | Melanie |
 
-## Recorrido de una petición
+### Recorrido de una petición
 
-### Caso 1: guardar una medición y ver su pronóstico (Tarea 4)
+#### Caso 1: guardar una medición y ver su pronóstico (Tarea 4)
 
 La paciente captura su temperatura en VitalWatch. Primero se guarda (pasos 1-7) y luego el panel pide el pronóstico actualizado (pasos 8-13). Tiempos medidos con la base de 300 pacientes.
 
@@ -102,7 +173,7 @@ La paciente captura su temperatura en VitalWatch. Primero se guarda (pasos 1-7) 
 
 Si la paciente vuelve a abrir el panel sin nuevas mediciones, el paso 10 encuentra la respuesta en la caché y los pasos 11-12 no ocurren: responde en ~8 ms con `desde_cache: true`. Si el nodo Dokploy está apagado, NGINX responde **502** en el paso 3 y la app muestra "El servicio de pronóstico no está disponible" con **Reintentar**; la medición queda en el navegador con **Reintentar envío**.
 
-### Caso 2: pedir un resumen del expediente a Ollama (Tarea 3)
+#### Caso 2: pedir un resumen del expediente a Ollama (Tarea 3)
 
 > **Arquitectura objetivo.** Hoy el resumen se arma en el navegador y llama a Ollama directo por `/ollama` (solo sirve en desarrollo). Esta tabla describe el camino una vez que Daniel mueva esas llamadas a su backend en el nodo de IA (ver `docs/pendientes-por-integrante.md`). La ruta `/api/resumen/` es una propuesta por acordar.
 

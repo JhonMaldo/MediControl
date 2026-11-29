@@ -4,10 +4,10 @@ Equipo Nodo 0 · Inteligencia Artificial · Datos ficticios.
 
 | Documento | Contenido |
 |---|---|
-| [arquitectura.md](arquitectura.md) | Diagrama de las tres zonas (Internet, nube y nodos del equipo) con cada servicio, su IP de la VPN y su puerto; tabla de servicios; recorrido de una petición para dos casos (guardar una medición y ver su pronóstico, y pedir un resumen a Ollama) |
+| [arquitectura.md](arquitectura.md) | Arquitectura local de la entrega (un solo `docker compose`, NGINX como puerta de entrada) y, como diseño para producción, el diagrama de las tres zonas (Internet, nube y nodos del equipo) con cada servicio, su IP de la VPN y su puerto; tabla de servicios; recorrido de una petición para dos casos (guardar una medición y ver su pronóstico, y pedir un resumen a Ollama) |
 | [evidencias.md](evidencias.md) | Las 26 capturas en orden: máquina, comando o pantalla, qué debe verse (`usuario@hostname`, IP de `tailscale0`) y qué anotar |
 | [modulo-pronostico.md](modulo-pronostico.md) | Sección del módulo de pronóstico de signos vitales (Gerald): entrada → IA → salida, datos, modelos, evaluación, coherencia y latencia |
-| `diagrama-arquitectura.png`, `diagrama-pronostico.png` | Los diagramas ya renderizados, para pegarlos en un documento de Word o PDF |
+| `diagrama-local.png`, `diagrama-arquitectura.png`, `diagrama-pronostico.png` | Los diagramas ya renderizados (local, producción y pronóstico), para pegarlos en un documento de Word o PDF |
 
 Documentos relacionados:
 
