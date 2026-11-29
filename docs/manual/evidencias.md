@@ -1,8 +1,56 @@
 # Evidencias para el manual técnico
 
+La entrega corre **en una sola máquina con Docker Compose** (sección 1). La sección 2 conserva la lista para el diseño distribuido de producción (VPN, nube y Dokploy). Cada captura lleva anotaciones: flechas, recuadros o tablas.
+
+## 1. Entorno local (entrega)
+
+### Antes de cada captura de terminal
+
+En Git Bash, desde la carpeta del proyecto, ejecuta esta línea para que queden a la vista quién, dónde y el estado de los contenedores (en local no hay IP de la VPN):
+
+```bash
+echo "$(whoami)@$(hostname) · $(date '+%F %T')"; docker compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
+```
+
+En las capturas del navegador, deja esa terminal visible junto a la ventana o pega las dos en la misma figura. **Anotaciones mínimas:** un recuadro sobre `usuario@hostname`, otro sobre el estado `(healthy)` y una flecha con "qué demuestra" hacia el dato importante.
+
+### Lista de capturas
+
+| # | Comando o pantalla | Qué debe verse | Qué anotar |
+|---|---|---|---|
+| **Contenedores y red** ||||
+| L1 | `bash infra/comprobaciones.sh --local` | El encabezado con `usuario@hostname`, la tabla de contenedores y **21 OK · 0 FALLA** | Recuadro en el encabezado y en el resultado |
+| L2 | `docker compose ps` | Los 8 servicios `Up`, 7 `(healthy)`; solo `127.0.0.1:80->80` (nginx) y `127.0.0.1:5990->5678` (editor de n8n) | Flecha a los dos puertos: "lo único publicado, y solo en 127.0.0.1" |
+| L3 | `docker compose port mariadb 3306` y `docker compose port ollama 11434` | Sin puerto publicado (respuesta vacía o error) | Texto: "MariaDB y Ollama solo dentro de Docker" |
+| L4 | `docker compose exec nginx nginx -t` y las líneas `location` de `infra/local/nginx/medicontrol.conf` | *syntax is ok*, *test is successful* y cada ruta con su servicio | Una flecha de cada `location` a su servicio en el diagrama de `arquitectura.md` |
+| **Base de datos** ||||
+| L5 | `docker compose exec mariadb sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" medicontrol -e "SHOW FULL TABLES"'` | 13 tablas y 3 vistas | Recuadro en las vistas |
+| L6 | Mismo acceso: `SELECT * FROM v_signos_diarios WHERE paciente_id = 4 AND fecha >= '2026-11-14' ORDER BY fecha;` | La fiebre de Sofía Pérez (temperatura hasta 38.5 °C) | Flecha en la temperatura |
+| L7 | `EXPLAIN SELECT id, medido_en, temperatura FROM signos_vitales WHERE paciente_id = 4 ORDER BY paciente_id, medido_en, id;` | `key = historial`, unas 400 filas de 113,085 | Recuadro en `key` y `rows` |
+| L8 | `SHOW GRANTS FOR 'pronostico'@'%'; SHOW GRANTS FOR 'inasistencia'@'%';` | Permisos mínimos; en `inasistencia`, el `ALTER` solo sobre `citas` (temporal) | Flecha al `ALTER`: "temporal, hasta que Melanie quite su ALTER TABLE" |
+| L9 | `docker compose exec respaldo ls -la /respaldos` | Un `medicontrol-AAAAMMDD-HHMMSS.sql.gz` de ~1.7 MB | Recuadro en el archivo |
+| **Módulos de IA** ||||
+| L10 | `docker compose logs pronostico \| grep -E "LSTM\|disponible"` | Las 5 LSTM cargadas y "datos: mariadb" | Recuadro en "datos: mariadb" |
+| L11 | Salidas guardadas de `pronostico/resultados/` (evaluación de 4 modelos y latencia) y `pronostico/modelos_entrenados/entrenamiento.json` | Tabla de MAE y cobertura; modelo elegido por signo; p95 de 1.35 s y 10.5 ms | Recuadro en el ganador de cada signo |
+| L12 | `docker compose logs inasistencia \| grep -E "AUC\|disponible"` | "AUC en el tramo cronológico reservado: 0.730" | Flecha: "TensorFlow entrenado con la base única" |
+| L13 | `docker compose exec ollama ollama list` | `nomic-embed-text` y `llama3.2` dentro del contenedor | Recuadro en los dos modelos |
+| L14 | Navegador: `http://127.0.0.1:5990` (editor de n8n) | El flujo de lecturas atípicas **publicado** | Flecha al nodo Webhook |
+| **La app en el navegador (`http://localhost`)** ||||
+| L15 | Recepción / Enfermería → Citas del día | **Prioridad de confirmación** con las citas del 20/11 ordenadas por riesgo | Recuadro en la probabilidad más alta |
+| L16 | Paciente → VitalWatch → registrar 105 lpm con temperatura y saturación | **Atípica** con el rombo rojo (n8n) y, en **Tendencia de signos vitales**, "Medición guardada…" y la latencia | Flecha al rombo: "n8n"; flecha a la tendencia: "pronóstico recalculado" |
+| L17 | Médico → Expediente → Signos → Sofía Pérez → Temperatura | Proyección de la fiebre y el aviso "Revisar en consulta" (R5) | Recuadro en el aviso |
+| L18 | Médico → Expediente → Preguntar y Resumen IA | En una computadora con GPU disponible para Docker o suficiente RAM: la respuesta con sus fuentes. En la de Gerald: "Ollama no está disponible" (limitación documentada) | Texto: qué computadora y por qué |
+| L19 | Herramientas de desarrollo (F12) → Red | Todas las peticiones van a `localhost` (ninguna a otro servidor ni a un puerto de Docker) | Recuadro en la columna de dominio |
+| **Trazabilidad** ||||
+| L20 | `git log --no-merges --format='%an <%ae>' origin/main..HEAD \| sort \| uniq -c` | Los commits de cada integrante conservados en la rama de integración | Tabla: autor → número de commits |
+
+## 2. Diseño para producción (distribuido)
+
+No se usa en la entrega local. Se conserva para un despliegue real con VPN, servidor en la nube y Dokploy.
+
 Lista de capturas en el orden en que conviene tomarlas (cada una depende de que la anterior funcione). La rúbrica pide que **cada captura muestre `usuario@hostname`, la IP de la VPN y anotaciones** (flechas, recuadros o tablas).
 
-## Antes de cada captura de terminal
+### Antes de cada captura de terminal
 
 Ejecuta esta línea en la terminal de la máquina, para que queden a la vista quién, dónde y la IP de la VPN:
 
@@ -14,7 +62,7 @@ En las capturas del navegador, deja visible una terminal con esa misma línea al
 
 **Anotaciones mínimas:** un recuadro rojo sobre `usuario@hostname` y otro sobre la IP `100.64.0.x`, y una flecha con el texto de "qué demuestra" hacia el dato importante. Herramientas: la herramienta Recortes de Windows, Flameshot en Linux o cualquier editor de imágenes.
 
-## Lista de capturas
+### Lista de capturas
 
 | # | Máquina | Comando o pantalla | Qué debe verse | Qué anotar |
 |---|---|---|---|---|
@@ -54,7 +102,7 @@ En las capturas del navegador, deja visible una terminal con esa misma línea al
 
 **Ojo con las capturas 14 y 15:** correr `entrenar_lstm.py` o `evaluar_modelos.py` dentro del contenedor reescribe sus archivos en ese contenedor. El servicio relee `resultados/modelo_elegido.json` en cada petición, así que una evaluación nueva cambia el modelo usado de inmediato. Las redes LSTM ya cargadas no cambian hasta reiniciar, y al reiniciar el contenedor vuelve a los archivos de la imagen. Si solo necesitas la evidencia, usa las salidas guardadas.
 
-## Capturas que ya existen (pruebas locales)
+### Capturas que ya existen (pruebas locales)
 
 Sirven de referencia para saber qué debe verse; **no sustituyen** las capturas en la red real porque no muestran la VPN.
 
