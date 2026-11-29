@@ -112,10 +112,12 @@ erDiagram
 | Usuario | Módulo | Permisos |
 |---|---|---|
 | `pronostico` | Pronóstico (Gerald) | SELECT en `pacientes`, `v_pacientes_medico`, `v_signos_diarios`; SELECT e INSERT en `signos_vitales` |
-| `inasistencia` | Inasistencia (Melanie) | SELECT en `pacientes`, `citas`, `v_asistencia_paciente`; UPDATE solo de la columna `confirmacion` en `citas` |
+| `inasistencia` | Inasistencia (Melanie) | SELECT en `pacientes`, `citas`, `v_asistencia_paciente`; UPDATE solo de la columna `confirmacion` en `citas`; **ALTER solo en `citas`, temporal** (ver nota) |
 | `expediente` | RAG (Fabrizio) y resumen (Daniel) | Solo SELECT en `pacientes`, `v_pacientes_medico` y las tablas del expediente |
 | `automatizacion` | n8n (Jonathan) | SELECT en `pacientes` y `signos_vitales`; UPDATE solo de `es_atipica`; SELECT e INSERT en `alertas`; UPDATE de `enviada_en` y `canal` |
 | `respaldo` | `mariadb-dump` | Solo lectura y lo necesario para respaldar (`LOCK TABLES`, `SHOW VIEW`, `TRIGGER`, `EVENT`, `RELOAD`, `PROCESS`) |
+
+**Nota sobre el ALTER temporal de `inasistencia`:** `inasistencia/app.py` ejecuta `ALTER TABLE citas ADD COLUMN IF NOT EXISTS confirmacion` en cada arranque. Sin el permiso falla con ERROR 1142 aunque la columna ya exista, y la API no arranca. Se dio `ALTER` **solo sobre `citas`** (sobre otras tablas sigue rechazado) para no tocar su código; se retira cuando Melanie quite esa línea. Su ruta de confirmación (`SELECT … FOR UPDATE` + `UPDATE`) funciona con los permisos que ya tenía (probado con el usuario real).
 
 Comprobado: `pronostico` no puede borrar mediciones ni leer `citas` (error 1142); `inasistencia` puede cambiar `confirmacion` pero no `estado` (error 1143); `expediente` no puede insertar; `automatizacion` puede marcar `es_atipica` pero no cambiar la frecuencia cardíaca.
 

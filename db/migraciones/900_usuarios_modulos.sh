@@ -33,6 +33,10 @@ mariadb --protocol=socket --user=root --password="${MARIADB_ROOT_PASSWORD}" --da
 	GRANT SELECT ON ${MARIADB_DATABASE}.pacientes TO 'inasistencia'@'%';
 	GRANT SELECT ON ${MARIADB_DATABASE}.citas TO 'inasistencia'@'%';
 	GRANT UPDATE (confirmacion) ON ${MARIADB_DATABASE}.citas TO 'inasistencia'@'%';
+	-- TEMPORAL: inasistencia/app.py ejecuta "ALTER TABLE citas ADD COLUMN IF NOT EXISTS
+	-- confirmacion" en cada arranque. Sin este permiso falla con ERROR 1142 (aunque la columna
+	-- ya exista) y la API no arranca. Se retira cuando Melanie quite ese ALTER de su código.
+	GRANT ALTER ON ${MARIADB_DATABASE}.citas TO 'inasistencia'@'%';
 	GRANT SELECT ON ${MARIADB_DATABASE}.v_asistencia_paciente TO 'inasistencia'@'%';
 
 	CREATE USER 'expediente'@'%' IDENTIFIED BY '${DB_PASS_EXPEDIENTE}';
