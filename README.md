@@ -26,7 +26,8 @@ Todo el proyecto en **una sola máquina** con Docker Compose: MariaDB, respaldo,
    Cambia todas las contraseñas (por ejemplo con `openssl rand -base64 24`). Revisa los puertos:
    - `HTTP_PORT`: puerto de la app en `127.0.0.1`. Por defecto 80; cámbialo si está ocupado (por ejemplo, por el Apache de XAMPP).
    - `N8N_EDITOR_PORT`: editor de n8n. En Windows con Hyper-V el 5678 suele estar reservado; compruébalo con `netsh interface ipv4 show excludedportrange protocol=tcp` y usa otro (por ejemplo 5990).
-   - **En la computadora de Gerald** se usa `HTTP_PORT=80` (estaba libre) y `N8N_EDITOR_PORT=5990`, porque Windows reserva el rango 5635-5734.
+   - `OLLAMA_DESTINO`: a qué Ollama manda NGINX el RAG y el resumen. Por defecto `ollama:11434` (el contenedor). En computadoras con menos de 16 GB de RAM usa `host.docker.internal:11434` (Ollama instalado en Windows); ver **Antes de la demo**.
+   - **En la computadora de Gerald** se usa `HTTP_PORT=80` (estaba libre), `N8N_EDITOR_PORT=5990` (Windows reserva el rango 5635-5734) y `OLLAMA_DESTINO=host.docker.internal:11434` (7.2 GB de RAM).
 2. Construye y levanta todo:
    ```bash
    docker compose up -d --build
@@ -46,6 +47,16 @@ Todo el proyecto en **una sola máquina** con Docker Compose: MariaDB, respaldo,
    Por línea de comandos no funciona: n8n 2.0 rechaza el JSON del repositorio porque le falta `versionId`.
 5. Abre **http://localhost** (o `http://localhost:<HTTP_PORT>`).
 
+### Antes de la demo
+
+En la computadora de la demostración, unos minutos antes:
+
+1. **Abre Ollama de Windows** (menú Inicio → Ollama) si usas `OLLAMA_DESTINO=host.docker.internal:11434`. Comprueba que tiene los modelos con `ollama list` (`nomic-embed-text` y `llama3.2`; si falta alguno, `ollama pull <modelo>`).
+2. **Revisa si usa GPU o CPU:** haz una pregunta y ejecuta `ollama ps`. La columna `PROCESSOR` dice `100% GPU` o `100% CPU`. Con CPU funciona, pero más lento; si la laptop está en ahorro de energía o desconectada, conéctala y usa el modo de máximo rendimiento.
+3. **Calienta el modelo:** como médico, en **Expediente → Preguntar**, haz una pregunta de prueba y genera un resumen. La primera respuesta carga el modelo (cerca de un minuto); después responde en 20-30 s. El modelo se queda cargado unos minutos sin uso.
+4. **Cierra otros programas** (navegadores con muchas pestañas, editores pesados, otras máquinas virtuales) para dejar memoria libre.
+5. Corre `bash infra/comprobaciones.sh --local` y confirma **0 FALLA**.
+
 **Qué hay detrás de NGINX** (`infra/local/nginx/medicontrol.conf`):
 
 | Ruta | Servicio | Módulo |
@@ -54,7 +65,7 @@ Todo el proyecto en **una sola máquina** con Docker Compose: MariaDB, respaldo,
 | `/api/pronostico/` | `pronostico:8080` | Pronóstico de signos vitales (Gerald) |
 | `/api/inasistencia` | `inasistencia:8080` | Predicción de inasistencia (Melanie) |
 | `/api/vitalwatch/analyze` | `n8n:5678/webhook/vitalwatch-analyze` | Lecturas atípicas (Jonathan) |
-| `/ollama/api/embed`, `/ollama/api/chat` (solo POST) | `ollama:11434` | **Temporal**: el RAG y el resumen llaman a Ollama desde el navegador; se quitará cuando tengan backend. Cualquier otra ruta de Ollama (listar, descargar o borrar modelos) da 404 |
+| `/ollama/api/embed`, `/ollama/api/chat` (solo POST) | `OLLAMA_DESTINO`: `ollama:11434` (contenedor) o `host.docker.internal:11434` (Ollama de Windows) | **Temporal**: el RAG y el resumen llaman a Ollama desde el navegador; se quitará cuando tengan backend. Cualquier otra ruta de Ollama (listar, descargar o borrar modelos) da 404 |
 
 Solo se publican dos puertos, ambos en `127.0.0.1`: el de NGINX y el del editor de n8n. MariaDB, Ollama y las APIs no publican ninguno: se alcanzan por nombre de servicio dentro de la red de Docker. Cada módulo entra a MariaDB con su propio usuario y permisos mínimos (`db/README.md`).
 
@@ -66,7 +77,7 @@ docker compose stop                    # apagar sin borrar nada
 docker compose down -v                 # borrar contenedores Y datos (base, modelos y n8n)
 ```
 
-**Limitación conocida: el RAG y el resumen en computadoras sin GPU.** Ollama corre en el procesador dentro de Docker. En la computadora de Gerald (4.3 GB de RAM para Docker), `llama3.2` tardó 221 s solo en cargar y la respuesta no llegó dentro de los 300 s que espera NGINX, así que la app muestra "Ollama no está disponible". Con la GPU de esa misma computadora (Ollama para Windows) respondía en segundos, pero Docker Desktop se congela al pedir la GPU para un contenedor, incluso uno de prueba sin Ollama. En una computadora con más RAM o con GPU NVIDIA disponible para Docker, el RAG y el resumen funcionan por la misma ruta `/ollama/`.
+**Ollama en computadoras con poca RAM.** Con Ollama dentro de Docker, en la computadora de Gerald (7.2 GB de RAM, 4.3 GB para Docker) una respuesta de `llama3.2` tardó 561 s con todos los servicios encendidos y NGINX la cortaba a los 300 s: Windows mandaba casi toda la memoria de la máquina virtual de Docker a disco. Por eso ahí se usa el Ollama instalado en Windows con `OLLAMA_DESTINO=host.docker.internal:11434`: la pregunta del RAG tarda unos 20-50 s y el resumen 30-45 s, por la misma ruta `/ollama/` y con las mismas restricciones. El contenedor de Ollama sigue en el compose y es el destino por defecto en una computadora con más memoria. Detalle y números en `docs/manual/arquitectura.md`.
 
 El diseño para producción (VPN, servidor en la nube, Dokploy y nodos separados) sigue en `infra/` y en `docs/manual/arquitectura.md`.
 
