@@ -35,6 +35,8 @@ if [ "${1:-}" = "--local" ]; then
   echo " Fecha:   $(date '+%Y-%m-%d %H:%M:%S %Z')"
   echo " Docker:  $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo 'no responde')"
   echo " App:     ${base}"
+  OLLAMA_DESTINO="$(docker compose exec -T nginx printenv OLLAMA_DESTINO 2>/dev/null | tr -d '')"
+  echo " Ollama:  ${OLLAMA_DESTINO:-?} (destino de /ollama/ en NGINX)"
   echo "=================================================================="
   echo " Contenedores:"
   docker compose ps --format '   {{.Service}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null | column -t -s $'\t' 2>/dev/null \
@@ -79,10 +81,16 @@ if [ "${1:-}" = "--local" ]; then
   codigo="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$base/api/no-existe")"
   [ "$codigo" = 404 ] && bien L4 "Rutas de API desconocidas: 404" || mal L4 "Rutas de API desconocidas: 404" "HTTP $codigo"
 
-  # L5. Modelos de Ollama descargados
-  modelos="$(docker compose exec -T ollama ollama list 2>/dev/null)"
+  # L5. Modelos descargados en el Ollama que usa NGINX (contenedor o Ollama de Windows)
+  if [[ "${OLLAMA_DESTINO:-}" == host.docker.internal* ]]; then
+    donde="Ollama de Windows"; modelos="$(curl -s -m 10 http://127.0.0.1:11434/api/tags)"
+    ayuda="ollama pull"
+  else
+    donde="el contenedor"; modelos="$(docker compose exec -T ollama ollama list 2>/dev/null)"
+    ayuda="docker compose exec ollama ollama pull"
+  fi
   for m in nomic-embed-text llama3.2; do
-    echo "$modelos" | grep -q "^$m" && bien L5 "Modelo $m en el contenedor" || mal L5 "Modelo $m en el contenedor" "docker compose exec ollama ollama pull $m"
+    echo "$modelos" | grep -q "$m" && bien L5 "Modelo $m en $donde" || mal L5 "Modelo $m en $donde" "$ayuda $m"
   done
 
   echo "------------------------------------------------------------------"
