@@ -54,7 +54,7 @@ Todo el proyecto en **una sola máquina** con Docker Compose: MariaDB, respaldo,
 | `/api/pronostico/` | `pronostico:8080` | Pronóstico de signos vitales (Gerald) |
 | `/api/inasistencia` | `inasistencia:8080` | Predicción de inasistencia (Melanie) |
 | `/api/vitalwatch/analyze` | `n8n:5678/webhook/vitalwatch-analyze` | Lecturas atípicas (Jonathan) |
-| `/ollama/` | `ollama:11434` | **Temporal**: el RAG y el resumen llaman a Ollama desde el navegador; se quitará cuando tengan backend |
+| `/ollama/api/embed`, `/ollama/api/chat` (solo POST) | `ollama:11434` | **Temporal**: el RAG y el resumen llaman a Ollama desde el navegador; se quitará cuando tengan backend. Cualquier otra ruta de Ollama (listar, descargar o borrar modelos) da 404 |
 
 Solo se publican dos puertos, ambos en `127.0.0.1`: el de NGINX y el del editor de n8n. MariaDB, Ollama y las APIs no publican ninguno: se alcanzan por nombre de servicio dentro de la red de Docker. Cada módulo entra a MariaDB con su propio usuario y permisos mínimos (`db/README.md`).
 

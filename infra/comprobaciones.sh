@@ -69,8 +69,13 @@ if [ "${1:-}" = "--local" ]; then
   [ "$codigo" = 200 ] && bien L4 "Inasistencia: agenda del 20/11" "HTTP $codigo" || mal L4 "Inasistencia: agenda del 20/11" "HTTP $codigo"
   r="$(curl -s -m 20 -X POST "$base/api/vitalwatch/analyze" -H 'Content-Type: application/json' -d '{"pulse":105,"history":[74,79,72,76]}')"
   [[ "$r" == *'"status":"atypical"'* ]] && bien L4 "n8n: 105 lpm es atípica" || mal L4 "n8n: 105 lpm es atípica" "$(echo "$r" | head -c 90) (¿flujo publicado?)"
-  codigo="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$base/ollama/api/version")"
-  [ "$codigo" = 200 ] && bien L4 "Ollama por la ruta temporal /ollama/" "HTTP $codigo" || mal L4 "Ollama por la ruta temporal /ollama/" "HTTP $codigo"
+  codigo="$(curl -s -m 120 -o /dev/null -w '%{http_code}' -X POST "$base/ollama/api/embed" -H 'Content-Type: application/json' -d '{"model":"nomic-embed-text","input":["prueba"]}')"
+  [ "$codigo" = 200 ] && bien L4 "Ollama: POST /ollama/api/embed pasa" "HTTP $codigo" || mal L4 "Ollama: POST /ollama/api/embed pasa" "HTTP $codigo"
+  bloqueadas=""
+  for ruta in tags pull delete version; do
+    c="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST "$base/ollama/api/$ruta")"; [ "$c" = 404 ] || bloqueadas="$bloqueadas $ruta=$c"
+  done
+  [ -z "$bloqueadas" ] && bien L4 "Ollama: tags, pull, delete y version bloqueadas (404)" || mal L4 "Ollama: rutas que deberían dar 404" "$bloqueadas"
   codigo="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$base/api/no-existe")"
   [ "$codigo" = 404 ] && bien L4 "Rutas de API desconocidas: 404" || mal L4 "Rutas de API desconocidas: 404" "HTTP $codigo"
 

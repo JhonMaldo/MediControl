@@ -35,7 +35,7 @@ flowchart LR
   respaldo -- "usuario respaldo" --> mariadb
 ```
 
-**Cómo leerlo:** la línea punteada es la ruta temporal `/ollama/`: hoy el RAG y el resumen llaman a Ollama desde el navegador; cuando tengan backend, ese backend irá entre NGINX y Ollama, y leerá el expediente de MariaDB con el usuario `expediente`. n8n todavía no usa MariaDB (recibe el historial desde el navegador).
+**Cómo leerlo:** la línea punteada es la ruta temporal `/ollama/` (solo deja pasar `POST /ollama/api/embed` y `POST /ollama/api/chat`; lo demás da 404): hoy el RAG y el resumen llaman a Ollama desde el navegador; cuando tengan backend, ese backend irá entre NGINX y Ollama, y leerá el expediente de MariaDB con el usuario `expediente`. n8n todavía no usa MariaDB (recibe el historial desde el navegador).
 
 ### Servicios y puertos en local
 
