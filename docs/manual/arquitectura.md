@@ -46,7 +46,7 @@ flowchart LR
 | `pronostico` | `pronostico:8080` | — | `pronostico` | Gerald |
 | `inasistencia` | `inasistencia:8080` | — | `inasistencia` | Melanie |
 | `n8n` | `n8n:5678` | **`127.0.0.1:${N8N_EDITOR_PORT}`**, solo el editor (5990 en la computadora de Gerald: Windows reserva 5635-5734 para Hyper-V) | — (pendiente: `automatizacion`) | Jonathan |
-| `ollama` | `ollama:11434` | — | — | Fabrizio y Daniel |
+| `ollama` | `ollama:11434` | — | — | Fabrizio y Daniel. Es el destino por defecto de `/ollama/`; en la computadora de Gerald se usa el Ollama de Windows (ver abajo) |
 | `mariadb` | `mariadb:3306` | — | root solo para administrar | Gerald (esquema) |
 | `respaldo` | — | — | `respaldo` | Gerald |
 
@@ -65,7 +65,53 @@ NGINX resuelve los nombres de servicio en cada petición (DNS interno de Docker)
 
 En la prueba del 28 de noviembre de 2026 en la computadora de Gerald: la medición se guardó y el pronóstico se recalculó en 0.78 s; la lectura de 105 lpm también pasó por n8n (`/api/vitalwatch/analyze`) y apareció como atípica.
 
-**Limitación en esta computadora:** el RAG y el resumen no responden a tiempo. Ollama corre en el procesador dentro de Docker: `llama3.2` tardó 221 s solo en cargar y la respuesta superó los 300 s que espera NGINX (504). Docker Desktop se congela al pedir la GPU para un contenedor, así que no se pudo usar la NVIDIA RTX 4050 como lo hacía Ollama para Windows.
+### Ollama: a cuál manda NGINX el RAG y el resumen (`OLLAMA_DESTINO`)
+
+La ruta temporal `/ollama/` (solo `POST` a `api/embed` y `api/chat`) va al Ollama que indique `OLLAMA_DESTINO` en `.env`:
+
+| Valor | Ollama que responde | Cuándo usarlo |
+|---|---|---|
+| `ollama:11434` (**por defecto**) | El contenedor `ollama` del compose | Computadoras con 16 GB de RAM o más, o con GPU disponible para Docker |
+| `host.docker.internal:11434` | Ollama instalado en Windows, fuera de Docker | Computadoras con poca RAM, como la de Gerald (es la configuración de su `.env`) |
+
+El contenedor de Ollama **sigue en el compose** en los dos casos. NGINX alcanza al Ollama de Windows por `host.docker.internal` aunque este escuche solo en `127.0.0.1`: Docker Desktop reenvía esa dirección a la propia computadora, así que no hace falta abrir Ollama a la red (`OLLAMA_HOST=0.0.0.0`). Las restricciones de la ruta se comprobaron con los dos destinos: `tags`, `pull`, `delete`, `version` y `generate` responden 404, y un `GET` a `embed` o `chat` responde 405.
+
+#### Diagnóstico (30 de noviembre de 2026, computadora de Gerald)
+
+- **Equipo:** 7.2 GB de RAM física, AMD Ryzen 7 7840HS (8 núcleos, AVX-512) y archivo de paginación de 22 GB.
+- **Docker:** su máquina virtual tiene 4.3 GB (`.wslconfig`: `memory=4608MB`, `swap=2GB`).
+- **Ollama:** usó el motor optimizado para el procesador (`zen4`, 8 hilos).
+- **Prueba:** la misma petición en todos los casos, un resumen de 303 tokens de entrada y unos 310 de respuesta con `llama3.2`.
+
+| Caso | Carga del modelo | Generación | Total en frío | Total en caliente |
+|---|---|---|---|---|
+| Contenedor, todos los servicios encendidos | 107 s | 0.70 tokens/s | 561 s | más de 24 min (se detuvo) |
+| Contenedor, sin inasistencia ni pronóstico | 115 s | 4.1-4.8 tokens/s | 203 s | 75 s |
+| Ollama de Windows (fuera de Docker) | 22 s | 8.1 tokens/s | 64 s | 40 s |
+
+**Qué se midió durante la generación:**
+
+- **Dentro de la VM de Docker:** Ollama ocupaba ~2.35-2.6 GB, quedaban 418-550 MB libres y el swap apenas se usaba. En 10 s no hubo lectura de disco (4 fallos de página mayores, 0 MB).
+- **Del lado de Windows:** la VM tenía **4,662 MB comprometidos pero solo 410-420 MB en RAM física**, y Windows tenía 415-568 MB libres. El resto, incluido el modelo, estaba en memoria comprimida (1,463 MB) y en el archivo de paginación.
+
+**Causa:** Windows no tiene RAM suficiente para la VM de Docker y la saca de la memoria física. Dentro de la VM no se nota, pero cada token obliga a Windows a recuperar el modelo de la memoria comprimida o del disco. Por eso la generación cae a 0.7 tokens/s aunque el procesador esté al 900 %. Apagar dos APIs ayuda (4.8 tokens/s), pero no lo resuelve.
+
+**Por qué la opción B (Ollama de Windows) y no darle más memoria a WSL:**
+
+- **Más memoria para WSL no ayuda.** Esa opción era para computadoras con 16 GB o más. Con 7.2 GB, darle 8 GB a WSL haría que Windows paginara todavía más.
+- **El Ollama de Windows no pasa por la VM.** Usa la memoria de Windows directamente y responde en 40-64 s, dentro de los 300 s de NGINX, sin apagar ningún servicio.
+- **No se cambiaron los modelos:** se siguen usando `nomic-embed-text` y `llama3.2`, los mismos (mismo ID) en el contenedor y en Windows.
+
+El día de la prueba, `ollama ps` en Windows reportó `100% CPU`; el 24 de noviembre el mismo Ollama usaba la GPU NVIDIA RTX 4050. Con la GPU sería todavía más rápido; los pasos para revisarlo están en **Antes de la demo** del `README.md`. Usar la GPU desde un contenedor no fue posible: Docker Desktop se congela al pedirla, incluso con un contenedor de prueba sin Ollama.
+
+#### Recorrido real por NGINX (`http://localhost`, como médico, con el Ollama de Windows)
+
+| Petición | Primera vez | Con el modelo ya cargado | Llamadas a `/ollama/` |
+|---|---|---|---|
+| RAG: "¿Qué pacientes son alérgicos a la penicilina?" | 49.9 s | 19.8 s | 2 × `POST api/embed` y 1 × `POST api/chat`, todas 200 |
+| Resumen de Andrea López | 43.2 s | 29.5 s | 1 × `POST api/chat`, 200 |
+
+Las respuestas fueron correctas: Rosa Martínez y Andrea López, sin Tomás Ruiz, que es paciente de otro médico. El resumen cita cada dato con su registro.
 
 ## 2. Diseño para producción (distribuido)
 
