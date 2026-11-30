@@ -39,7 +39,7 @@ En las capturas del navegador, deja esa terminal visible junto a la ventana o pe
 | L15 | Recepción / Enfermería → Citas del día | **Prioridad de confirmación** con las citas del 20/11 ordenadas por riesgo | Recuadro en la probabilidad más alta |
 | L16 | Paciente → VitalWatch → registrar 105 lpm con temperatura y saturación | **Atípica** con el rombo rojo (n8n) y, en **Tendencia de signos vitales**, "Medición guardada…" y la latencia | Flecha al rombo: "n8n"; flecha a la tendencia: "pronóstico recalculado" |
 | L17 | Médico → Expediente → Signos → Sofía Pérez → Temperatura | Proyección de la fiebre y el aviso "Revisar en consulta" (R5) | Recuadro en el aviso |
-| L18 | Médico → Expediente → Preguntar y Resumen IA | En una computadora con GPU disponible para Docker o suficiente RAM: la respuesta con sus fuentes. En la de Gerald: "Ollama no está disponible" (limitación documentada) | Texto: qué computadora y por qué |
+| L18 | Médico → Expediente → Preguntar y Resumen IA (después de **Antes de la demo** del README) | La respuesta con sus fuentes y el resumen con citas; junto, una terminal con `ollama ps` (GPU o CPU) y `docker compose exec nginx printenv OLLAMA_DESTINO` | Texto: qué Ollama respondió y cuánto tardó |
 | L19 | Herramientas de desarrollo (F12) → Red | Todas las peticiones van a `localhost` (ninguna a otro servidor ni a un puerto de Docker) | Recuadro en la columna de dominio |
 | **Trazabilidad** ||||
 | L20 | `git log --no-merges --format='%an <%ae>' origin/main..HEAD \| sort \| uniq -c` | Los commits de cada integrante conservados en la rama de integración | Tabla: autor → número de commits |

@@ -59,9 +59,9 @@ GitHub atribuye un commit a una cuenta solo si el **correo del commit** está ag
 
 ## Fabrizio Moreno Apaez · Búsqueda inteligente (RAG con Ollama)
 
-**Estado en el compose integrado:** la interfaz carga, y las llamadas a Ollama pasan por una ruta **temporal** de NGINX (`/ollama/` → `ollama:11434`) porque `src/rag.js` llama a Ollama desde el navegador. Los modelos `nomic-embed-text` y `llama3.2` están en el contenedor de Ollama. **En la computadora de Gerald no responde a tiempo:** Ollama corre en CPU dentro de Docker, `llama3.2` tardó 221 s en cargar y la respuesta superó los 300 s de NGINX (504). La búsqueda de embeddings sí funcionó.
+**Estado en el compose integrado:** funciona por NGINX. Sus llamadas a Ollama pasan por la ruta **temporal** `/ollama/` (solo `POST` a `api/embed` y `api/chat`), que va al Ollama indicado en `OLLAMA_DESTINO`. En la computadora de Gerald (7.2 GB de RAM) se usa el Ollama de Windows, porque dentro de Docker `llama3.2` tardaba más de 9 minutos (ver `docs/manual/arquitectura.md`). Ahí la pregunta sobre penicilina tardó 49.9 s la primera vez y 19.8 s con el modelo cargado, y respondió bien (Rosa Martínez y Andrea López, sin Tomás Ruiz).
 
-1. **Probarlo en una computadora con más RAM o con GPU NVIDIA disponible para Docker** y documentar el tiempo de respuesta. En la de Gerald, Docker Desktop se congela al pedir la GPU.
+1. **Medir los tiempos en la computadora de la demostración** y anotarlos en su sección del manual (con `ollama ps` para saber si usó GPU o CPU).
 2. **Mover las llamadas a Ollama a un backend** (servicio `rag` en `compose.yaml`, ruta `/api/rag/`, que ya está comentada en `infra/local/nginx/medicontrol.conf`). Ollama queda en `http://ollama:11434` dentro de la red de Docker. Cuando exista, se quita la ruta temporal `/ollama/`.
 3. **Leer el expediente de MariaDB** con el usuario `expediente` en lugar de `src/pacientes-demo.js` e `src/historial-demo.js`. Para no cambiar su lógica, usar `pacientes.clave` como id y `v_pacientes_medico.medico_clave` como `medicoId`.
 4. **Filtrar por médico en el servidor**, no en el navegador.
@@ -71,11 +71,11 @@ GitHub atribuye un commit a una cuenta solo si el **correo del commit** está ag
 
 ## Daniel Santos Mendoza · Resumen inteligente (Ollama)
 
-**Estado en el compose integrado:** igual que el RAG: pasa por la ruta temporal `/ollama/` y en la computadora de Gerald no responde a tiempo por correr en CPU.
+**Estado en el compose integrado:** funciona por NGINX, igual que el RAG. En la computadora de Gerald, con el Ollama de Windows, el resumen de Andrea López tardó 43.2 s la primera vez y 29.5 s con el modelo cargado, y citó cada dato con su registro.
 
 1. **Hacer sus propios commits desde su cuenta.** Hoy no tiene ninguno.
 2. **Backend** (servicio `resumen` en `compose.yaml`, ruta `/api/resumen/`, ya comentada en el NGINX local) que lea de MariaDB con el usuario `expediente` y filtre por médico en el servidor.
-3. **Probarlo en una computadora con más RAM o con GPU** y justificar `llama3.2` (RAM, latencia, cuántas veces `verificarResumen()` marca afirmaciones sin cita). Con GPU, el 24 de noviembre respondió en 4 s con el modelo cargado.
+3. **Justificar `llama3.2`** para resúmenes con los tiempos medidos, la RAM que usa y cuántas veces `verificarResumen()` marca afirmaciones sin cita.
 4. Su sección del manual y sus capturas (L18).
 
 ## Jonathan Maldonado · Lecturas atípicas (k-NN en n8n)
@@ -106,4 +106,4 @@ Pendiente:
 1. **Revisar y fusionar el PR de `integracion/compose-local`** a `main`. Ya contiene las ramas 01, 02, 03, 04, el esquema y la infraestructura, así que los PR #1 a #4 quedan cubiertos por él y se pueden cerrar después.
 2. **Repartir las responsabilidades transversales que faltan** (Git y fusiones a `main`). SCRUM (Melanie) y esquema de MariaDB (Gerald) ya están asignadas. Despliegue y red quedan opcionales: el diseño distribuido de `infra/` ya no se pide.
 3. **Conflictos que aparecieron al integrar** (resueltos conservando ambos lados): `src/main.jsx` (imports de la 01 y la 02 en las mismas líneas) y `vite.config.js` (rutas `/api/pronostico` y `/ollama` en el mismo lugar del `proxy`). `TAREAS.md` se conservó.
-4. **Computadora para la demostración:** si se quiere mostrar el RAG y el resumen, usar una con más RAM o con GPU NVIDIA disponible para Docker.
+4. **Computadora para la demostración:** seguir **Antes de la demo** del `README.md` (abrir Ollama de Windows, revisar GPU o CPU con `ollama ps`, calentar el modelo y cerrar otros programas). En una computadora con 16 GB o más se puede dejar `OLLAMA_DESTINO=ollama:11434`.
