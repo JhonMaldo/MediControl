@@ -1,0 +1,84 @@
+# Nodo de IA pesada: Ollama en contenedor y el backend del RAG (Fabrizio) y del
+# resumen (Daniel). Va en la computadora del equipo con más RAM o con GPU.
+#
+# Ollama NO publica el 11434: solo lo alcanzan los contenedores de esta misma red de
+# Docker (`ia`), por el nombre `ollama`. Ni Internet ni la VPN pueden llamarlo.
+# Los backends publican su puerto SOLO en la IP de la VPN; el NGINX de la nube los
+# alcanza como /api/rag/ y /api/resumen/ (nombres propuestos, por acordar).
+#
+# Modelos (una sola vez, después de levantar el nodo):
+#   docker compose -f infra/nodos/ia/compose.yaml exec ollama ollama pull nomic-embed-text
+#   docker compose -f infra/nodos/ia/compose.yaml exec ollama ollama pull llama3.2
+#
+# Desde la raíz del repositorio, sin Dokploy:
+#   docker compose -f infra/nodos/ia/compose.yaml --env-file infra/nodos/ia/.env up -d
+
+name: medicontrol-ia
+
+services:
+  ollama:
+    image: ollama/ollama:0.40.17          # misma versión probada en la demo local
+    restart: unless-stopped
+    # Sin `ports`: el modelo no queda expuesto ni a Internet ni a la VPN
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m              # el modelo sigue cargado entre peticiones
+      OLLAMA_CONTEXT_LENGTH: "2048"       # menos RAM (en Pulso evitó usar swap)
+    volumes:
+      - ollama:/root/.ollama
+    networks: [ia]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    # Con GPU NVIDIA (requiere NVIDIA Container Toolkit), descomenta:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # --- Backends de Fabrizio (RAG) y Daniel (resumen): pendientes ---
+  # Hoy el navegador llama a Ollama directo (src/rag.js y src/resumen.js). Cuando
+  # exista cada backend, descomenta su servicio. Deben leer el expediente de MariaDB
+  # con el usuario `expediente` y filtrar por médico en el servidor.
+  #
+  # rag:
+  #   build: ../../../rag                  # carpeta que cree Fabrizio
+  #   restart: unless-stopped
+  #   ports:
+  #     - "${VPN_IP:?Falta VPN_IP}:8093:8080"
+  #   environment:
+  #     OLLAMA_URL: http://ollama:11434
+  #     DB_HOST: ${DB_HOST:?Falta DB_HOST}
+  #     DB_NAME: medicontrol
+  #     DB_USER: expediente
+  #     DB_PASSWORD: ${DB_PASS_EXPEDIENTE:?Falta DB_PASS_EXPEDIENTE}
+  #   depends_on:
+  #     ollama:
+  #       condition: service_healthy
+  #   networks: [ia]
+  #
+  # resumen:
+  #   build: ../../../resumen                # carpeta que cree Daniel
+  #   restart: unless-stopped
+  #   ports:
+  #     - "${VPN_IP:?Falta VPN_IP}:8094:8080"
+  #   environment:
+  #     OLLAMA_URL: http://ollama:11434
+  #     DB_HOST: ${DB_HOST:?Falta DB_HOST}
+  #     DB_NAME: medicontrol
+  #     DB_USER: expediente
+  #     DB_PASSWORD: ${DB_PASS_EXPEDIENTE:?Falta DB_PASS_EXPEDIENTE}
+  #   depends_on:
+  #     ollama:
+  #       condition: service_healthy
+  #   networks: [ia]
+
+networks:
+  ia:
+
+volumes:
+  ollama:

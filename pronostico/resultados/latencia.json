@@ -1,0 +1,76 @@
+{
+  "fecha": "2026-11-28T12:05:31",
+  "origen_datos": "mariadb",
+  "pacientes_medidos": 20,
+  "horizonte": 7,
+  "metas": {
+    "sin_cache_s": 2.0,
+    "con_cache_ms": 100.0
+  },
+  "cumple": {
+    "sin_cache": true,
+    "con_cache": true
+  },
+  "por_signo": {
+    "frecuencia_cardiaca": {
+      "sin_cache_s": {
+        "mediana": 0.836,
+        "p95": 1.139,
+        "max": 1.865
+      },
+      "con_cache_ms": {
+        "mediana": 6.4,
+        "p95": 8.1,
+        "max": 12.1
+      }
+    },
+    "presion_sistolica": {
+      "sin_cache_s": {
+        "mediana": 0.87,
+        "p95": 0.955,
+        "max": 0.979
+      },
+      "con_cache_ms": {
+        "mediana": 6.4,
+        "p95": 8.3,
+        "max": 8.4
+      }
+    },
+    "presion_diastolica": {
+      "sin_cache_s": {
+        "mediana": 0.04,
+        "p95": 0.098,
+        "max": 3.931
+      },
+      "con_cache_ms": {
+        "mediana": 6.9,
+        "p95": 10.5,
+        "max": 12.4
+      }
+    },
+    "temperatura": {
+      "sin_cache_s": {
+        "mediana": 1.181,
+        "p95": 1.348,
+        "max": 1.376
+      },
+      "con_cache_ms": {
+        "mediana": 6.9,
+        "p95": 7.8,
+        "max": 9.2
+      }
+    },
+    "saturacion_oxigeno": {
+      "sin_cache_s": {
+        "mediana": 0.898,
+        "p95": 1.072,
+        "max": 1.148
+      },
+      "con_cache_ms": {
+        "mediana": 6.3,
+        "p95": 7.7,
+        "max": 8.4
+      }
+    }
+  }
+}

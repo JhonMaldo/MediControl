@@ -1,0 +1,45 @@
+# Nodo con Dokploy: frontend compilado y API de pronóstico de signos vitales (Gerald).
+# El panel de Dokploy y su Traefik corren aparte (los instala Dokploy, no este compose).
+#
+# Requiere que la rama tarea/04-pronostico-signos-vitales ya esté en main (carpeta
+# pronostico/). Puertos SOLO en la IP de la VPN: el NGINX de la nube llega por ahí.
+#
+# Desde la raíz del repositorio, sin Dokploy:
+#   docker compose -f infra/nodos/dokploy/compose.yaml --env-file infra/nodos/dokploy/.env up -d --build
+
+name: medicontrol-app
+
+services:
+  frontend:
+    build:
+      context: ../../..
+      dockerfile: infra/frontend/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${VPN_IP:?Falta VPN_IP (tailscale ip -4 de este nodo)}:8080:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  pronostico:
+    build:
+      context: ../../../pronostico
+    restart: unless-stopped
+    ports:
+      - "${VPN_IP:?Falta VPN_IP}:8092:8080"
+    environment:
+      DB_HOST: ${DB_HOST:?Falta DB_HOST (IP de la VPN del nodo de datos)}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_NAME: medicontrol
+      DB_USER: pronostico
+      DB_PASSWORD: ${DB_PASS_PRONOSTICO:?Falta DB_PASS_PRONOSTICO}
+      TZ: America/Mexico_City
+    healthcheck:
+      # La imagen no trae curl: se revisa con Python. Falla si no hay MariaDB (origen_datos).
+      test: ["CMD", "python", "-c", "import json,urllib.request as u; d=json.load(u.urlopen('http://127.0.0.1:8080/api/pronostico/salud', timeout=4)); assert d['origen_datos']=='mariadb'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

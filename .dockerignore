@@ -1,0 +1,12 @@
+# Lo que no entra al contexto de las imágenes que se construyen desde la raíz
+node_modules/
+dist/
+.git/
+**/__pycache__/
+**/.pytest_cache/
+**/.venv/
+**/.env
+db/respaldos/
+db/seed/*.sql
+infra/inventario.env
+*.pdf

@@ -1,15 +1,201 @@
+# MediControl + VitalWatch completo en UNA máquina (equipo Nodo 0). Datos ficticios.
+#
+#   cp .env.example .env            # y cambia todas las contraseñas
+#   docker compose up -d --build
+#   docker compose exec ollama ollama pull nomic-embed-text
+#   docker compose exec ollama ollama pull llama3.2
+#   abre http://localhost  (o http://localhost:${HTTP_PORT} si cambiaste el puerto)
+#
+# Solo NGINX publica puerto (en 127.0.0.1). Excepción: el editor de n8n, para
+# importar y publicar el flujo. MariaDB, Ollama y las APIs no publican puertos: se
+# alcanzan entre sí por nombre de servicio en la red de Docker del proyecto.
+# El diseño distribuido (VPN, nube, Dokploy) queda en infra/ como diseño para producción.
+
+name: medicontrol
+
 services:
+  # --- Datos: MariaDB única (esquema de db/migraciones + datos ficticios) ---
+  mariadb:
+    build:
+      context: .
+      dockerfile: infra/nodos/datos/Dockerfile
+      args:
+        DATOS_DEMO: ${DATOS_DEMO:-1}
+    image: medicontrol-mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: medicontrol
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Falta MARIADB_ROOT_PASSWORD en .env}
+      # Las usa 900_usuarios_modulos.sh al crear la base por primera vez
+      DB_PASS_PRONOSTICO: ${DB_PASS_PRONOSTICO:?Falta DB_PASS_PRONOSTICO en .env}
+      DB_PASS_INASISTENCIA: ${DB_PASS_INASISTENCIA:?Falta DB_PASS_INASISTENCIA en .env}
+      DB_PASS_EXPEDIENTE: ${DB_PASS_EXPEDIENTE:?Falta DB_PASS_EXPEDIENTE en .env}
+      DB_PASS_AUTOMATIZACION: ${DB_PASS_AUTOMATIZACION:?Falta DB_PASS_AUTOMATIZACION en .env}
+      DB_PASS_RESPALDO: ${DB_PASS_RESPALDO:?Falta DB_PASS_RESPALDO en .env}
+      TZ: America/Mexico_City
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--skip-name-resolve"]
+    volumes:
+      - datos-mariadb:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  respaldo:
+    image: medicontrol-mariadb:11.4
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      MARIADB_DATABASE: medicontrol
+      DB_PASS_RESPALDO: ${DB_PASS_RESPALDO:?Falta DB_PASS_RESPALDO en .env}
+      RESPALDO_CADA_HORAS: ${RESPALDO_CADA_HORAS:-24}
+      TZ: America/Mexico_City
+    entrypoint: ["bash", "/respaldo.sh"]
+    volumes:
+      - respaldos:/respaldos
+
+  # --- Tarea 4: pronóstico de signos vitales (Gerald) ---
+  pronostico:
+    build: ./pronostico
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      DB_HOST: mariadb
+      DB_PORT: 3306
+      DB_NAME: medicontrol
+      DB_USER: pronostico
+      DB_PASSWORD: ${DB_PASS_PRONOSTICO:?Falta DB_PASS_PRONOSTICO en .env}
+      TZ: America/Mexico_City
+    healthcheck:
+      # La imagen no trae curl: se revisa con Python. Falla si no llega a MariaDB.
+      test: ["CMD", "python", "-c", "import json,urllib.request as u; d=json.load(u.urlopen('http://127.0.0.1:8080/api/pronostico/salud', timeout=4)); assert d['origen_datos']=='mariadb'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # --- Tarea 1: predicción de inasistencia con TensorFlow (Melanie) ---
+  inasistencia:
+    build: ./inasistencia
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      DB_HOST: mariadb
+      DB_NAME: medicontrol
+      DB_USER: inasistencia
+      DB_PASSWORD: ${DB_PASS_INASISTENCIA:?Falta DB_PASS_INASISTENCIA en .env}
+      SEED_DEMO: "0"                     # la base única ya trae las citas
+      TZ: America/Mexico_City
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 4).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s                 # entrena TensorFlow al arrancar
+
+  # --- Lecturas atípicas con n8n (Jonathan) ---
   n8n:
     image: docker.n8n.io/n8nio/n8n:2.0.0
+    restart: unless-stopped
     ports:
-      - "127.0.0.1:${N8N_HOST_PORT:-5678}:5678"
+      # Solo el editor, para importar y publicar el flujo. La app llega por NGINX.
+      - "127.0.0.1:${N8N_EDITOR_PORT:-5678}:5678"
     environment:
+      WEBHOOK_URL: http://localhost:${HTTP_PORT:-80}/
+      N8N_PROXY_HOPS: 1
+      N8N_DIAGNOSTICS_ENABLED: "false"   # sin telemetría hacia Internet
       EXECUTIONS_DATA_SAVE_ON_ERROR: none
       EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
       EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false"
+      GENERIC_TIMEZONE: America/Mexico_City
+      TZ: America/Mexico_City
     volumes:
       - n8n-data:/home/node/.n8n
       - ./n8n:/workflows:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # --- Ollama para el RAG (Fabrizio) y el resumen (Daniel) ---
+  ollama:
+    image: ollama/ollama:0.40.17
+    restart: unless-stopped
+    # Sin `ports`: solo NGINX lo alcanza (ruta temporal /ollama) por la red de Docker
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: "1"      # un modelo en memoria a la vez (poca RAM)
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: 10m
+      OLLAMA_CONTEXT_LENGTH: "2048"
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # --- Frontend compilado (React + Vite) ---
+  frontend:
+    build:
+      context: .
+      dockerfile: infra/frontend/Dockerfile
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # --- NGINX: la única puerta de entrada ---
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-80}:80"
+    volumes:
+      # Plantilla: la imagen de NGINX sustituye ${OLLAMA_DESTINO} al arrancar
+      - ./infra/local/nginx/medicontrol.conf:/etc/nginx/templates/default.conf.template:ro
+      - ./infra/nube/nginx/limites.conf:/etc/nginx/conf.d/medicontrol-limites.conf:ro
+    environment:
+      # A dónde manda NGINX las llamadas de /ollama/. Por defecto, el contenedor de Ollama.
+      # En una computadora con poca RAM: host.docker.internal:11434 (Ollama de Windows).
+      OLLAMA_DESTINO: ${OLLAMA_DESTINO:-ollama:11434}
+    extra_hosts:
+      # Docker Desktop ya define host.docker.internal; esto lo agrega también en Linux
+      - "host.docker.internal:host-gateway"
+    # Solo espera a que el frontend esté sano. De las APIs basta con que hayan arrancado:
+    # NGINX resuelve sus nombres en cada petición (resolver 127.0.0.11), así que si una
+    # falla su healthcheck solo su ruta responde 502 y el resto de la app se sigue viendo.
+    depends_on:
+      frontend:
+        condition: service_healthy
+      pronostico:
+        condition: service_started
+      inasistencia:
+        condition: service_started
+      n8n:
+        condition: service_started
+      ollama:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
 volumes:
+  datos-mariadb:
+  respaldos:
   n8n-data:
+  ollama:

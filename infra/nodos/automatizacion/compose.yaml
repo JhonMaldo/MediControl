@@ -1,0 +1,59 @@
+# Nodo de automatización: n8n (Jonathan) y API de predicción de inasistencia con
+# TensorFlow (Melanie).
+#
+# Requiere que la rama tarea/01-prediccion-inasistencia ya esté en main (carpeta
+# inasistencia/). Puertos SOLO en la IP de la VPN. Del n8n, el NGINX de la nube solo
+# reenvía /webhook/vitalwatch-analyze: el editor de n8n queda dentro de la VPN.
+#
+# Desde la raíz del repositorio, sin Dokploy:
+#   docker compose -f infra/nodos/automatizacion/compose.yaml --env-file infra/nodos/automatizacion/.env up -d --build
+
+name: medicontrol-automatizacion
+
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.0.0
+    restart: unless-stopped
+    ports:
+      - "${VPN_IP:?Falta VPN_IP (tailscale ip -4 de este nodo)}:5678:5678"
+    environment:
+      # URL pública con la que n8n arma sus webhooks (detrás del NGINX de la nube)
+      WEBHOOK_URL: https://${DOMINIO:?Falta DOMINIO}/
+      N8N_PROXY_HOPS: 1
+      N8N_DIAGNOSTICS_ENABLED: "false"     # sin telemetría hacia Internet
+      EXECUTIONS_DATA_SAVE_ON_ERROR: none
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false"
+      GENERIC_TIMEZONE: America/Mexico_City
+      TZ: America/Mexico_City
+    volumes:
+      - n8n-data:/home/node/.n8n
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  inasistencia:
+    build:
+      context: ../../../inasistencia
+    restart: unless-stopped
+    ports:
+      - "${VPN_IP:?Falta VPN_IP}:8091:8080"
+    environment:
+      DB_HOST: ${DB_HOST:?Falta DB_HOST (IP de la VPN del nodo de datos)}
+      DB_NAME: medicontrol
+      DB_USER: inasistencia
+      DB_PASSWORD: ${DB_PASS_INASISTENCIA:?Falta DB_PASS_INASISTENCIA}
+      SEED_DEMO: "0"                       # la base única ya trae las citas
+      TZ: America/Mexico_City
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 4).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s                   # entrena TensorFlow al arrancar
+
+volumes:
+  n8n-data:
