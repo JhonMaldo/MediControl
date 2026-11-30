@@ -166,17 +166,20 @@ services:
     volumes:
       - ./infra/local/nginx/medicontrol.conf:/etc/nginx/conf.d/default.conf:ro
       - ./infra/nube/nginx/limites.conf:/etc/nginx/conf.d/medicontrol-limites.conf:ro
+    # Solo espera a que el frontend esté sano. De las APIs basta con que hayan arrancado:
+    # NGINX resuelve sus nombres en cada petición (resolver 127.0.0.11), así que si una
+    # falla su healthcheck solo su ruta responde 502 y el resto de la app se sigue viendo.
     depends_on:
       frontend:
         condition: service_healthy
       pronostico:
-        condition: service_healthy
+        condition: service_started
       inasistencia:
-        condition: service_healthy
+        condition: service_started
       n8n:
-        condition: service_healthy
+        condition: service_started
       ollama:
-        condition: service_healthy
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
       interval: 30s
